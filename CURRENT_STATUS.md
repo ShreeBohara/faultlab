@@ -1671,7 +1671,9 @@ only because the bare image had no `python3` command (GitHub's runners have one)
 test was added after that run and passes there (native tests 37 of 37). The lock change moved `dependency_lock_hash`,
 so the September order guard failed one test (202 of 203); with the owner's OK it was recorded a second time on
 2026-11-20 (note in `order_identity_baseline.json`, fresh gate freeze in `artifacts/ci-fix-2026-11-20/`; the other four
-order identities still match), and the September tests give 203 of 203. No provider call, no money.
+order identities still match), and the September tests give 203 of 203. Follow-up (2026-11-20): `backend/tests/test_requirements_lock.py` fails when a direct pin is missing from
+the lock or locked at another version, or when a locked package needs a package the lock omits (checked under Mac
+and Linux rules). Replayed on the old lock it names `claude-agent-sdk`, and with the SDK alone added it names `mcp`. No provider call, no money.
 
 ### 2026-11-15: second task, step 2, bookings trials scored through the worker ($0)
 
