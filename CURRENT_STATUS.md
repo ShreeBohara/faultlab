@@ -1717,6 +1717,16 @@ after id 18208 all name Haiku and are settled, and the largest answer was 1,085 
 $19.35 and the batch caps were $0.1008 and $0.2992. By the declared rules, both decisions make a repair study worth
 proposing to the owner. Nothing more was run.
 
+### 2026-11-25: plan for a bookings repair study, accepted ($0)
+
+Screen 3's repeated mistakes make step 6 worth proposing, so [docs/v2/BOOKINGS_REPAIR_PLAN.md](docs/v2/BOOKINGS_REPAIR_PLAN.md)
+plans it. Study 1 targets the premature PENDING report (H3, hk-s3-5) with a Mechanic-proposed rule in the existing
+format, validated on development cases and then tested once on a draw sealed before the controls; study 2 (the give-up
+after an expired hold) waits for study 1. Building is about $0 and 12-20% of a weekly meter; the two paid steps would cost
+about $0.84-1.70 (hard caps $16.26) and each needs its own go-ahead. The owner accepted all nine recommendations, and
+building waits for the 2026-11-30 plan reset, in a fresh chat (the plan ends with the prompt to give it). No provider
+call, no money.
+
 ### 2026-11-15: second task, step 2, bookings trials scored through the worker ($0)
 
 The September bookings agents now run as v2 adapters (`reference-bookings`, `buggy-bookings`). A new referee runs the

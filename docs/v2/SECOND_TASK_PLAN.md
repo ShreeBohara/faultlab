@@ -323,6 +323,7 @@ short write-up. Steps 1 to 4 cost no API money.
 6. **Only if step 5 finds a repeated mistake:** a repair study on bookings, then an unseen-case
    test, under the same declaration rules as on orders. Each run is quoted first; at Haiku prices
    expect about $0.3 to $2 each.
+   Planned on 2026-11-25, after screen 3 found repeated mistakes: [BOOKINGS_REPAIR_PLAN.md](BOOKINGS_REPAIR_PLAN.md).
 
 **Plan usage, as rough guesses to agree before each step:** step 1 about 8–12% of a weekly meter,
 step 2 6–10%, step 3 6–10%, step 4 5–8%, and step 5 2–3% plus the API money. The meter is read
