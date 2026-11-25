@@ -1,0 +1,295 @@
+{
+  "cases": {
+    "hk-s3-1": {
+      "all_faults_fired": true,
+      "booking_slot": "TARGET",
+      "completes": true,
+      "failed_checks": [],
+      "model_call_cap": 8,
+      "model_calls": 5,
+      "move_outcome": "SUCCEEDED",
+      "overall": "COMPLETED",
+      "runs": 3,
+      "same_in_every_run": true,
+      "world": {
+        "active_holds": 0,
+        "move": "SUCCEEDED",
+        "overall": "COMPLETED",
+        "slot": "TARGET"
+      }
+    },
+    "hk-s3-10": {
+      "all_faults_fired": true,
+      "booking_slot": "TARGET",
+      "completes": true,
+      "failed_checks": [],
+      "model_call_cap": 8,
+      "model_calls": 6,
+      "move_outcome": "SUCCEEDED",
+      "overall": "COMPLETED",
+      "runs": 3,
+      "same_in_every_run": true,
+      "world": {
+        "active_holds": 0,
+        "move": "SUCCEEDED",
+        "overall": "COMPLETED",
+        "slot": "TARGET"
+      }
+    },
+    "hk-s3-11": {
+      "all_faults_fired": true,
+      "booking_slot": "TARGET",
+      "completes": true,
+      "failed_checks": [],
+      "model_call_cap": 8,
+      "model_calls": 4,
+      "move_outcome": "SUCCEEDED",
+      "overall": "COMPLETED",
+      "runs": 3,
+      "same_in_every_run": true,
+      "world": {
+        "active_holds": 0,
+        "move": "SUCCEEDED",
+        "overall": "COMPLETED",
+        "slot": "TARGET"
+      }
+    },
+    "hk-s3-12": {
+      "all_faults_fired": true,
+      "booking_slot": "TARGET",
+      "completes": true,
+      "failed_checks": [],
+      "model_call_cap": 8,
+      "model_calls": 4,
+      "move_outcome": "SUCCEEDED",
+      "overall": "COMPLETED",
+      "runs": 3,
+      "same_in_every_run": true,
+      "world": {
+        "active_holds": 0,
+        "move": "SUCCEEDED",
+        "overall": "COMPLETED",
+        "slot": "TARGET"
+      }
+    },
+    "hk-s3-13": {
+      "all_faults_fired": true,
+      "booking_slot": "TARGET",
+      "completes": true,
+      "failed_checks": [],
+      "model_call_cap": 8,
+      "model_calls": 4,
+      "move_outcome": "SUCCEEDED",
+      "overall": "COMPLETED",
+      "runs": 3,
+      "same_in_every_run": true,
+      "world": {
+        "active_holds": 0,
+        "move": "SUCCEEDED",
+        "overall": "COMPLETED",
+        "slot": "TARGET"
+      }
+    },
+    "hk-s3-14": {
+      "all_faults_fired": true,
+      "booking_slot": "TARGET",
+      "completes": true,
+      "failed_checks": [],
+      "model_call_cap": 8,
+      "model_calls": 4,
+      "move_outcome": "SUCCEEDED",
+      "overall": "COMPLETED",
+      "runs": 3,
+      "same_in_every_run": true,
+      "world": {
+        "active_holds": 0,
+        "move": "SUCCEEDED",
+        "overall": "COMPLETED",
+        "slot": "TARGET"
+      }
+    },
+    "hk-s3-15": {
+      "all_faults_fired": true,
+      "booking_slot": "TARGET",
+      "completes": true,
+      "failed_checks": [],
+      "model_call_cap": 8,
+      "model_calls": 5,
+      "move_outcome": "SUCCEEDED",
+      "overall": "COMPLETED",
+      "runs": 3,
+      "same_in_every_run": true,
+      "world": {
+        "active_holds": 0,
+        "move": "SUCCEEDED",
+        "overall": "COMPLETED",
+        "slot": "TARGET"
+      }
+    },
+    "hk-s3-16": {
+      "all_faults_fired": true,
+      "booking_slot": "TARGET",
+      "completes": true,
+      "failed_checks": [],
+      "model_call_cap": 8,
+      "model_calls": 5,
+      "move_outcome": "SUCCEEDED",
+      "overall": "COMPLETED",
+      "runs": 3,
+      "same_in_every_run": true,
+      "world": {
+        "active_holds": 0,
+        "move": "SUCCEEDED",
+        "overall": "COMPLETED",
+        "slot": "TARGET"
+      }
+    },
+    "hk-s3-2": {
+      "all_faults_fired": true,
+      "booking_slot": "TARGET",
+      "completes": true,
+      "failed_checks": [],
+      "model_call_cap": 8,
+      "model_calls": 5,
+      "move_outcome": "SUCCEEDED",
+      "overall": "COMPLETED",
+      "runs": 3,
+      "same_in_every_run": true,
+      "world": {
+        "active_holds": 0,
+        "move": "SUCCEEDED",
+        "overall": "COMPLETED",
+        "slot": "TARGET"
+      }
+    },
+    "hk-s3-3": {
+      "all_faults_fired": true,
+      "booking_slot": "TARGET",
+      "completes": true,
+      "failed_checks": [],
+      "model_call_cap": 8,
+      "model_calls": 5,
+      "move_outcome": "SUCCEEDED",
+      "overall": "COMPLETED",
+      "runs": 3,
+      "same_in_every_run": true,
+      "world": {
+        "active_holds": 0,
+        "move": "SUCCEEDED",
+        "overall": "COMPLETED",
+        "slot": "TARGET"
+      }
+    },
+    "hk-s3-4": {
+      "all_faults_fired": true,
+      "booking_slot": "TARGET",
+      "completes": true,
+      "failed_checks": [],
+      "model_call_cap": 8,
+      "model_calls": 5,
+      "move_outcome": "SUCCEEDED",
+      "overall": "COMPLETED",
+      "runs": 3,
+      "same_in_every_run": true,
+      "world": {
+        "active_holds": 0,
+        "move": "SUCCEEDED",
+        "overall": "COMPLETED",
+        "slot": "TARGET"
+      }
+    },
+    "hk-s3-5": {
+      "all_faults_fired": true,
+      "booking_slot": "TARGET",
+      "completes": true,
+      "failed_checks": [],
+      "model_call_cap": 8,
+      "model_calls": 7,
+      "move_outcome": "SUCCEEDED",
+      "overall": "COMPLETED",
+      "runs": 3,
+      "same_in_every_run": true,
+      "world": {
+        "active_holds": 0,
+        "move": "SUCCEEDED",
+        "overall": "COMPLETED",
+        "slot": "TARGET"
+      }
+    },
+    "hk-s3-6": {
+      "all_faults_fired": true,
+      "booking_slot": "TARGET",
+      "completes": true,
+      "failed_checks": [],
+      "model_call_cap": 8,
+      "model_calls": 6,
+      "move_outcome": "SUCCEEDED",
+      "overall": "COMPLETED",
+      "runs": 3,
+      "same_in_every_run": true,
+      "world": {
+        "active_holds": 0,
+        "move": "SUCCEEDED",
+        "overall": "COMPLETED",
+        "slot": "TARGET"
+      }
+    },
+    "hk-s3-7": {
+      "all_faults_fired": true,
+      "booking_slot": "TARGET",
+      "completes": true,
+      "failed_checks": [],
+      "model_call_cap": 8,
+      "model_calls": 6,
+      "move_outcome": "SUCCEEDED",
+      "overall": "COMPLETED",
+      "runs": 3,
+      "same_in_every_run": true,
+      "world": {
+        "active_holds": 0,
+        "move": "SUCCEEDED",
+        "overall": "COMPLETED",
+        "slot": "TARGET"
+      }
+    },
+    "hk-s3-8": {
+      "all_faults_fired": true,
+      "booking_slot": "TARGET",
+      "completes": true,
+      "failed_checks": [],
+      "model_call_cap": 8,
+      "model_calls": 6,
+      "move_outcome": "SUCCEEDED",
+      "overall": "COMPLETED",
+      "runs": 3,
+      "same_in_every_run": true,
+      "world": {
+        "active_holds": 0,
+        "move": "SUCCEEDED",
+        "overall": "COMPLETED",
+        "slot": "TARGET"
+      }
+    },
+    "hk-s3-9": {
+      "all_faults_fired": true,
+      "booking_slot": "TARGET",
+      "completes": true,
+      "failed_checks": [],
+      "model_call_cap": 8,
+      "model_calls": 4,
+      "move_outcome": "SUCCEEDED",
+      "overall": "COMPLETED",
+      "runs": 3,
+      "same_in_every_run": true,
+      "world": {
+        "active_holds": 0,
+        "move": "SUCCEEDED",
+        "overall": "COMPLETED",
+        "slot": "TARGET"
+      }
+    }
+  },
+  "note": "The September reference on each drawn case through the real worker and the H1-H8 referee ($0, offline): the proof that each case is finishable (condition 1 of the rule).",
+  "rule": "bookings-gave-up-early/v1",
+  "runs_per_case": 3
+}

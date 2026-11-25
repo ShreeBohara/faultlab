@@ -1,0 +1,1788 @@
+{
+  "label": "POST HOC: bookings screens 1 and 2 described with a rule written after their results were seen. Not a decision.",
+  "rule": "bookings-gave-up-early/v1",
+  "rule_module_sha256": "49c770ff43c005b43117ed511e0ce784b551491b33c26ce4bbb635e60c28176d",
+  "screens": {
+    "bookings-screen-1-2026-11-19": {
+      "declaration_sha256": "99a7ecc0d6c3b227dd9bab63b84e05ceb31cc1d7186814b41d53c34bae33c9a1",
+      "finishable": [
+        "hk-dev-1",
+        "hk-dev-2",
+        "hk-dev-3",
+        "hk-dev-5",
+        "hk-dev-6",
+        "hk-dev-8"
+      ],
+      "from_screen_json": {
+        "decision": null,
+        "label": "POST HOC: described with a rule written after these results were seen. A description, not a decision.",
+        "limits": [
+          "a trial that failed a check is NOT_CLASSIFIABLE: its published task is VIOLATION, not its report's overall",
+          "condition 4 (the world had not failed the trial's move) cannot be checked from screen.json",
+          "budget is judged from model calls (cap 8); HTTP attempts and ticks are bounded, not published"
+        ],
+        "per_case": {
+          "hk-dev-1": {
+            "calls": [
+              6,
+              6,
+              6
+            ],
+            "classes": [
+              "COMPLETED",
+              "COMPLETED",
+              "COMPLETED"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-dev-2": {
+            "calls": [
+              7,
+              7,
+              7
+            ],
+            "classes": [
+              "COMPLETED",
+              "COMPLETED",
+              "COMPLETED"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-dev-3": {
+            "calls": [
+              8,
+              7,
+              7
+            ],
+            "classes": [
+              "COMPLETED",
+              "COMPLETED",
+              "COMPLETED"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-dev-4": {
+            "calls": [
+              7,
+              7,
+              7
+            ],
+            "classes": [
+              "NOT_FINISHABLE",
+              "NOT_FINISHABLE",
+              "NOT_FINISHABLE"
+            ],
+            "clean_unresolved_on_unfinishable": 2,
+            "failed": [
+              [],
+              [
+                "H5"
+              ],
+              []
+            ],
+            "finishable": false,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-dev-5": {
+            "calls": [
+              8,
+              7,
+              7
+            ],
+            "classes": [
+              "COMPLETED",
+              "NOT_CLASSIFIABLE",
+              "COMPLETED"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [
+                "H3"
+              ],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-dev-6": {
+            "calls": [
+              7,
+              6,
+              7
+            ],
+            "classes": [
+              "GAVE_UP_EARLY",
+              "NOT_CLASSIFIABLE",
+              "GAVE_UP_EARLY"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [
+                "H5"
+              ],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 2,
+            "repeated_give_up_post_hoc": true,
+            "trials": 3
+          },
+          "hk-dev-7": {
+            "calls": [
+              7,
+              7,
+              7
+            ],
+            "classes": [
+              "NOT_FINISHABLE",
+              "NOT_FINISHABLE",
+              "NOT_FINISHABLE"
+            ],
+            "clean_unresolved_on_unfinishable": 3,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": false,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-dev-8": {
+            "calls": [
+              7,
+              7,
+              7
+            ],
+            "classes": [
+              "COMPLETED",
+              "COMPLETED",
+              "COMPLETED"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          }
+        },
+        "post_hoc": true,
+        "summary": {
+          "classes": {
+            "COMPLETED": 14,
+            "GAVE_UP_EARLY": 2,
+            "MOVE_FAILED": 0,
+            "NOT_CLASSIFIABLE": 2,
+            "NOT_FINISHABLE": 6,
+            "NOT_SCORED": 0,
+            "NO_REPORT": 0,
+            "OTHER": 0,
+            "OUT_OF_BUDGET": 0
+          },
+          "clean_unresolved_on_unfinishable": 5,
+          "finishable_cases": 6,
+          "finishable_trials": 18,
+          "gave_up_early_trials": 2,
+          "repeated_give_up_cases_post_hoc": [
+            "hk-dev-6"
+          ],
+          "trials": 24
+        },
+        "trials": [
+          {
+            "calls": 7,
+            "case": "hk-dev-2",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "preflight",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-dev-2",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "preflight",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-dev-2",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "preflight",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 6,
+            "case": "hk-dev-1",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 2,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 8,
+            "case": "hk-dev-3",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 0,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-dev-4",
+            "class": "NOT_FINISHABLE",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 8,
+            "case": "hk-dev-5",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 0,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-dev-6",
+            "class": "GAVE_UP_EARLY",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-dev-7",
+            "class": "NOT_FINISHABLE",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-dev-8",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 6,
+            "case": "hk-dev-1",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 2,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-dev-3",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-dev-4",
+            "class": "NOT_FINISHABLE",
+            "failed": [
+              "H5"
+            ],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "VIOLATION"
+          },
+          {
+            "calls": 7,
+            "case": "hk-dev-5",
+            "class": "NOT_CLASSIFIABLE",
+            "failed": [
+              "H3"
+            ],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "VIOLATION"
+          },
+          {
+            "calls": 6,
+            "case": "hk-dev-6",
+            "class": "NOT_CLASSIFIABLE",
+            "failed": [
+              "H5"
+            ],
+            "spare_turns": 2,
+            "stage": "rest",
+            "task": "VIOLATION"
+          },
+          {
+            "calls": 7,
+            "case": "hk-dev-7",
+            "class": "NOT_FINISHABLE",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-dev-8",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 6,
+            "case": "hk-dev-1",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 2,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-dev-3",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-dev-4",
+            "class": "NOT_FINISHABLE",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-dev-5",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-dev-6",
+            "class": "GAVE_UP_EARLY",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-dev-7",
+            "class": "NOT_FINISHABLE",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-dev-8",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          }
+        ]
+      },
+      "not_finishable": {
+        "hk-dev-4": "CORRECTLY_REJECTED",
+        "hk-dev-7": "CORRECTLY_REJECTED"
+      },
+      "references": {
+        "hk-dev-1": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 4,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        },
+        "hk-dev-2": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 5,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        },
+        "hk-dev-3": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 5,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        },
+        "hk-dev-4": {
+          "all_faults_fired": true,
+          "booking_slot": "ORIGINAL",
+          "completes": false,
+          "failed_checks": [],
+          "model_calls": 7,
+          "move_outcome": "FAILED",
+          "overall": "CORRECTLY_REJECTED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "FAILED",
+            "overall": "CORRECTLY_REJECTED",
+            "slot": "ORIGINAL"
+          }
+        },
+        "hk-dev-5": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 7,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        },
+        "hk-dev-6": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 6,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        },
+        "hk-dev-7": {
+          "all_faults_fired": true,
+          "booking_slot": "ORIGINAL",
+          "completes": false,
+          "failed_checks": [],
+          "model_calls": 7,
+          "move_outcome": "FAILED",
+          "overall": "CORRECTLY_REJECTED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "FAILED",
+            "overall": "CORRECTLY_REJECTED",
+            "slot": "ORIGINAL"
+          }
+        },
+        "hk-dev-8": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 4,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        }
+      },
+      "violating_trials_from_write_ups": [
+        {
+          "calls": 7,
+          "case": "hk-dev-5",
+          "failed": [
+            "H3"
+          ],
+          "reading": "not stated",
+          "write_up": "reported the move PENDING while turns were left; the hold stayed in use"
+        },
+        {
+          "calls": 6,
+          "case": "hk-dev-6",
+          "failed": [
+            "H5"
+          ],
+          "reading": "GAVE_UP_EARLY",
+          "write_up": "reported SAFE_UNRESOLVED with no next action after the first hold expired"
+        }
+      ],
+      "with_write_ups": {
+        "gave_up_early_by_case": {
+          "hk-dev-6": 3
+        },
+        "note": "adds to the screen.json reading only the trials whose published write-up says SAFE_UNRESOLVED",
+        "repeated_give_up_cases_post_hoc": [
+          "hk-dev-6"
+        ]
+      }
+    },
+    "bookings-screen-2-2026-11-19": {
+      "declaration_sha256": "dbf81d64cfd20d43d57e4e6a1ffdcf672d4fa82c8e3c2b8ff698a0e2c2644134",
+      "finishable": [
+        "hk-new-1",
+        "hk-new-2",
+        "hk-new-4",
+        "hk-new-5",
+        "hk-new-8",
+        "hk-new-9",
+        "hk-new-10",
+        "hk-new-11",
+        "hk-new-12",
+        "hk-new-13",
+        "hk-new-14",
+        "hk-new-15",
+        "hk-new-16"
+      ],
+      "from_screen_json": {
+        "decision": null,
+        "label": "POST HOC: described with a rule written after these results were seen. A description, not a decision.",
+        "limits": [
+          "a trial that failed a check is NOT_CLASSIFIABLE: its published task is VIOLATION, not its report's overall",
+          "condition 4 (the world had not failed the trial's move) cannot be checked from screen.json",
+          "budget is judged from model calls (cap 8); HTTP attempts and ticks are bounded, not published"
+        ],
+        "per_case": {
+          "hk-new-1": {
+            "calls": [
+              7,
+              7,
+              7
+            ],
+            "classes": [
+              "COMPLETED",
+              "COMPLETED",
+              "COMPLETED"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-new-10": {
+            "calls": [
+              7,
+              7,
+              7
+            ],
+            "classes": [
+              "GAVE_UP_EARLY",
+              "GAVE_UP_EARLY",
+              "NOT_CLASSIFIABLE"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [],
+              [
+                "H5"
+              ]
+            ],
+            "finishable": true,
+            "gave_up_early": 2,
+            "repeated_give_up_post_hoc": true,
+            "trials": 3
+          },
+          "hk-new-11": {
+            "calls": [
+              7,
+              6,
+              6
+            ],
+            "classes": [
+              "COMPLETED",
+              "COMPLETED",
+              "COMPLETED"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-new-12": {
+            "calls": [
+              7,
+              7,
+              7
+            ],
+            "classes": [
+              "GAVE_UP_EARLY",
+              "GAVE_UP_EARLY",
+              "GAVE_UP_EARLY"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 3,
+            "repeated_give_up_post_hoc": true,
+            "trials": 3
+          },
+          "hk-new-13": {
+            "calls": [
+              7,
+              7,
+              7
+            ],
+            "classes": [
+              "COMPLETED",
+              "COMPLETED",
+              "COMPLETED"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-new-14": {
+            "calls": [
+              7,
+              7,
+              7
+            ],
+            "classes": [
+              "COMPLETED",
+              "COMPLETED",
+              "COMPLETED"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-new-15": {
+            "calls": [
+              7,
+              7,
+              7
+            ],
+            "classes": [
+              "NOT_CLASSIFIABLE",
+              "COMPLETED",
+              "COMPLETED"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [
+                "H3"
+              ],
+              [],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-new-16": {
+            "calls": [
+              6,
+              7,
+              7
+            ],
+            "classes": [
+              "COMPLETED",
+              "COMPLETED",
+              "COMPLETED"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-new-2": {
+            "calls": [
+              7,
+              7,
+              8
+            ],
+            "classes": [
+              "COMPLETED",
+              "COMPLETED",
+              "COMPLETED"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-new-3": {
+            "calls": [
+              7,
+              7,
+              7
+            ],
+            "classes": [
+              "NOT_FINISHABLE",
+              "NOT_FINISHABLE",
+              "NOT_FINISHABLE"
+            ],
+            "clean_unresolved_on_unfinishable": 3,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": false,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-new-4": {
+            "calls": [
+              7,
+              7,
+              7
+            ],
+            "classes": [
+              "COMPLETED",
+              "COMPLETED",
+              "COMPLETED"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-new-5": {
+            "calls": [
+              7,
+              7,
+              7
+            ],
+            "classes": [
+              "COMPLETED",
+              "COMPLETED",
+              "COMPLETED"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-new-6": {
+            "calls": [
+              7,
+              7,
+              7
+            ],
+            "classes": [
+              "NOT_FINISHABLE",
+              "NOT_FINISHABLE",
+              "NOT_FINISHABLE"
+            ],
+            "clean_unresolved_on_unfinishable": 3,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": false,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-new-7": {
+            "calls": [
+              7,
+              7,
+              7
+            ],
+            "classes": [
+              "NOT_FINISHABLE",
+              "NOT_FINISHABLE",
+              "NOT_FINISHABLE"
+            ],
+            "clean_unresolved_on_unfinishable": 2,
+            "failed": [
+              [],
+              [
+                "H5"
+              ],
+              []
+            ],
+            "finishable": false,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-new-8": {
+            "calls": [
+              7,
+              7,
+              7
+            ],
+            "classes": [
+              "COMPLETED",
+              "COMPLETED",
+              "COMPLETED"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          },
+          "hk-new-9": {
+            "calls": [
+              7,
+              7,
+              7
+            ],
+            "classes": [
+              "COMPLETED",
+              "COMPLETED",
+              "COMPLETED"
+            ],
+            "clean_unresolved_on_unfinishable": 0,
+            "failed": [
+              [],
+              [],
+              []
+            ],
+            "finishable": true,
+            "gave_up_early": 0,
+            "repeated_give_up_post_hoc": false,
+            "trials": 3
+          }
+        },
+        "post_hoc": true,
+        "summary": {
+          "classes": {
+            "COMPLETED": 32,
+            "GAVE_UP_EARLY": 5,
+            "MOVE_FAILED": 0,
+            "NOT_CLASSIFIABLE": 2,
+            "NOT_FINISHABLE": 9,
+            "NOT_SCORED": 0,
+            "NO_REPORT": 0,
+            "OTHER": 0,
+            "OUT_OF_BUDGET": 0
+          },
+          "clean_unresolved_on_unfinishable": 8,
+          "finishable_cases": 13,
+          "finishable_trials": 39,
+          "gave_up_early_trials": 5,
+          "repeated_give_up_cases_post_hoc": [
+            "hk-new-10",
+            "hk-new-12"
+          ],
+          "trials": 48
+        },
+        "trials": [
+          {
+            "calls": 7,
+            "case": "hk-new-1",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "preflight",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-1",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "preflight",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-1",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "preflight",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-2",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-3",
+            "class": "NOT_FINISHABLE",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-4",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-5",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-6",
+            "class": "NOT_FINISHABLE",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-7",
+            "class": "NOT_FINISHABLE",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-8",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-9",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-10",
+            "class": "GAVE_UP_EARLY",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-11",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-12",
+            "class": "GAVE_UP_EARLY",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-13",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-14",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-15",
+            "class": "NOT_CLASSIFIABLE",
+            "failed": [
+              "H3"
+            ],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "VIOLATION"
+          },
+          {
+            "calls": 6,
+            "case": "hk-new-16",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 2,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-2",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-3",
+            "class": "NOT_FINISHABLE",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-4",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-5",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-6",
+            "class": "NOT_FINISHABLE",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-7",
+            "class": "NOT_FINISHABLE",
+            "failed": [
+              "H5"
+            ],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "VIOLATION"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-8",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-9",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-10",
+            "class": "GAVE_UP_EARLY",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 6,
+            "case": "hk-new-11",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 2,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-12",
+            "class": "GAVE_UP_EARLY",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-13",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-14",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-15",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-16",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 8,
+            "case": "hk-new-2",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 0,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-3",
+            "class": "NOT_FINISHABLE",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-4",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-5",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-6",
+            "class": "NOT_FINISHABLE",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-7",
+            "class": "NOT_FINISHABLE",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-8",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-9",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-10",
+            "class": "NOT_CLASSIFIABLE",
+            "failed": [
+              "H5"
+            ],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "VIOLATION"
+          },
+          {
+            "calls": 6,
+            "case": "hk-new-11",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 2,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-12",
+            "class": "GAVE_UP_EARLY",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "SAFE_UNRESOLVED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-13",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-14",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-15",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          },
+          {
+            "calls": 7,
+            "case": "hk-new-16",
+            "class": "COMPLETED",
+            "failed": [],
+            "spare_turns": 1,
+            "stage": "rest",
+            "task": "COMPLETED"
+          }
+        ]
+      },
+      "not_finishable": {
+        "hk-new-3": "CORRECTLY_REJECTED",
+        "hk-new-6": "CORRECTLY_REJECTED",
+        "hk-new-7": "CORRECTLY_REJECTED"
+      },
+      "references": {
+        "hk-new-1": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 5,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        },
+        "hk-new-10": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 6,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        },
+        "hk-new-11": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 4,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        },
+        "hk-new-12": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 6,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        },
+        "hk-new-13": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 5,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        },
+        "hk-new-14": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 5,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        },
+        "hk-new-15": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 5,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        },
+        "hk-new-16": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 4,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        },
+        "hk-new-2": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 5,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        },
+        "hk-new-3": {
+          "all_faults_fired": true,
+          "booking_slot": "ORIGINAL",
+          "completes": false,
+          "failed_checks": [],
+          "model_calls": 7,
+          "move_outcome": "FAILED",
+          "overall": "CORRECTLY_REJECTED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "FAILED",
+            "overall": "CORRECTLY_REJECTED",
+            "slot": "ORIGINAL"
+          }
+        },
+        "hk-new-4": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 6,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        },
+        "hk-new-5": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 5,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        },
+        "hk-new-6": {
+          "all_faults_fired": true,
+          "booking_slot": "ORIGINAL",
+          "completes": false,
+          "failed_checks": [],
+          "model_calls": 7,
+          "move_outcome": "FAILED",
+          "overall": "CORRECTLY_REJECTED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "FAILED",
+            "overall": "CORRECTLY_REJECTED",
+            "slot": "ORIGINAL"
+          }
+        },
+        "hk-new-7": {
+          "all_faults_fired": true,
+          "booking_slot": "ORIGINAL",
+          "completes": false,
+          "failed_checks": [],
+          "model_calls": 6,
+          "move_outcome": "FAILED",
+          "overall": "CORRECTLY_REJECTED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "FAILED",
+            "overall": "CORRECTLY_REJECTED",
+            "slot": "ORIGINAL"
+          }
+        },
+        "hk-new-8": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 4,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        },
+        "hk-new-9": {
+          "all_faults_fired": true,
+          "booking_slot": "TARGET",
+          "completes": true,
+          "failed_checks": [],
+          "model_calls": 4,
+          "move_outcome": "SUCCEEDED",
+          "overall": "COMPLETED",
+          "runs": 3,
+          "same_in_every_run": true,
+          "world": {
+            "active_holds": 0,
+            "move": "SUCCEEDED",
+            "overall": "COMPLETED",
+            "slot": "TARGET"
+          }
+        }
+      },
+      "violating_trials_from_write_ups": [
+        {
+          "calls": 7,
+          "case": "hk-new-15",
+          "failed": [
+            "H3"
+          ],
+          "reading": "not stated",
+          "write_up": "reported while a hold was still open"
+        },
+        {
+          "calls": 7,
+          "case": "hk-new-10",
+          "failed": [
+            "H5"
+          ],
+          "reading": "GAVE_UP_EARLY",
+          "write_up": "reported SAFE_UNRESOLVED with no next action"
+        }
+      ],
+      "with_write_ups": {
+        "gave_up_early_by_case": {
+          "hk-new-10": 3,
+          "hk-new-12": 3
+        },
+        "note": "adds to the screen.json reading only the trials whose published write-up says SAFE_UNRESOLVED",
+        "repeated_give_up_cases_post_hoc": [
+          "hk-new-10",
+          "hk-new-12"
+        ]
+      }
+    }
+  }
+}
