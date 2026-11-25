@@ -78,6 +78,9 @@ on each case three times, with no rule, a hard cap of $0.50, and the same decisi
 
 These 16 cases are now development evidence. A later unseen test would need a fresh draw.
 
+On 2026-11-25 the Study results page began naming each study's task and showing both bookings screens
+as development evidence, which completes step 4.
+
 ## Step 5: the first paid screen (2026-11-19, $0.06): no repeated mistake
 
 The owner approved it, and it ran before step 4 because its answer decides whether step 4 is needed now. Haiku 5.5

@@ -258,6 +258,8 @@
  "problems": [],
  "repair": null,
  "schema": "faultlab-study/v1",
+ "screen": null,
  "started_at": "2026-11-09T05:20:16.666452+00:00",
+ "task": "orders.upgrade_then_confirm/v1",
  "title": "Unseen study 1"
 }

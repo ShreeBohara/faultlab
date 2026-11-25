@@ -8,6 +8,7 @@ export const labels: Record<string, string> = {
   REFUSED_UNREACHED: 'Refused: tool not reached', COMPACTED: 'Compacted and sent', SEARCH_ENDED: 'Search ended, not sent',
   TRANSFERRED: 'Transferred', NOT_TRANSFERRED: 'Not transferred', REPAIRED: 'Repaired', PROCEED: 'Proceed', STOP: 'Stop', INERT: 'Inert',
   VALID: 'Valid', INVALID: 'Invalid', NOT_RECORDED: 'Not recorded', DECLARATION_VERIFIED: 'Declaration verified', DECLARATION_CHANGED: 'Declaration changed',
+  NO_REPEATED_MISTAKE: 'No repeated mistake', REPEATED_MISTAKE_FOUND: 'Repeated mistake found',
 }
 export const label = (value: string) => labels[value] ?? value.replaceAll('_', ' ').toLowerCase()
 export function Badge({ value }: { value: string }) { return <span className={`badge badge-${value.toLowerCase()}`}>{label(value)}</span> }

@@ -614,6 +614,8 @@
  "problems": [],
  "repair": null,
  "schema": "faultlab-study/v1",
+ "screen": null,
  "started_at": "2026-11-15T16:17:41.502171+00:00",
+ "task": "orders.upgrade_then_confirm/v1",
  "title": "Unseen comparison 4"
 }

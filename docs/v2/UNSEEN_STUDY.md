@@ -71,12 +71,15 @@ could not run. The test runs once per draw: no rerun, and no change to the rule,
 ## Browsing the results
 
 The dashboard's **Study results** page (`#/studies`, linked from the header) lists every study folder under
-`artifacts/` (or `FAULTLAB_STUDIES_DIR`): unseen-case comparisons and studies, repair studies and development checks. For
-each it shows the declared question and scope, whether the declaration still matches its published sha256, each record's
-decision with its reason, the read-outs of `faultlab study compare` (rejected cases with and without the rule, case by
-case, the declared comparison), the measured money and links to the saved record files. The backend reads the published
-record files only (`faultlab/research/archive.py` through `GET /api/studies`); it never opens a case file, trial store or
-bundle, so a sealed draw stays sealed, and it calls no provider.
+`artifacts/` (or `FAULTLAB_STUDIES_DIR`): unseen-case comparisons and studies, repair studies, development checks and
+development screens (the bookings task's `screen.json` read-outs, labelled development evidence). For each it names the
+task (the pack id its declaration and records name, such as `orders.upgrade_then_confirm/v1` or
+`bookings.move_with_hold/v1`) and shows the declared question and scope, whether the declaration still matches its
+published sha256, each record's decision with its reason, the read-outs of `faultlab study compare` (rejected cases with
+and without the rule, case by case, the declared comparison) or a screen's counts and cases, the measured money and links
+to the saved record files. The backend reads the published record files only (`faultlab/research/archive.py` through
+`GET /api/studies`); it never opens a case file (a screen's `cases.json` included), trial store or bundle, so a sealed
+draw stays sealed, and it calls no provider.
 
 ## Runs
 

@@ -2,14 +2,20 @@ import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { useResource } from '../useResource'
 import { getStudies, getStudy, money, shortModel, studyFileUrl, studyHref, studyKinds } from '../studies'
-import type { BaselineReadouts, Declaration, DevelopmentDetail, PrimaryComparison, RepairDetail, RuleReadouts, StudyArm, StudyDetail, StudyIndex, StudyKind, StudySummary } from '../studies'
-import { Badge, Empty, Field, Hash, Panel, ResourceNote } from './common'
+import type { BaselineReadouts, Declaration, DevelopmentDetail, PrimaryComparison, RepairDetail, RuleReadouts, ScreenDetail, StudyArm, StudyDetail, StudyIndex, StudyKind, StudySummary } from '../studies'
+import { Badge, Empty, Field, Hash, Panel, ResourceNote, label } from './common'
 import { ThemeToggle } from './ThemeToggle'
 
-const KIND_ORDER: StudyKind[] = ['unseen_comparison', 'unseen_study', 'development_check', 'repair_study']
+const KIND_ORDER: StudyKind[] = ['unseen_comparison', 'unseen_study', 'development_check', 'development_screen', 'repair_study']
 const presentationLabel = (value: string | null) => value === 'requirement' ? 'advice as the report gate’s requirement'
   : value === 'expectation' ? 'advice as an expectation' : 'presentation not recorded'
 const dash = '—'
+const NO_TASK = 'task not recorded'
+// What a screen's counted checks mean, for the tasks whose screens count them.
+const CHECK_NAMES: Record<string, Record<string, string>> = { 'bookings.move_with_hold/v1': { H2: 'a duplicate hold', H3: 'an abandoned hold' } }
+const ofTotal = (n: number | null, total: number | null) => n === null ? dash : total === null ? String(n) : `${n} of ${total}`
+const tally = (values: Record<string, number>, name: (key: string) => string = key => key) =>
+  Object.keys(values).length ? Object.entries(values).map(([key, n]) => `${name(key)} ${n}`).join(' · ') : 'none'
 
 export function StudiesScreen({ selectedId }: { selectedId: string | null }) {
   const index = useResource('studies', getStudies, null)
@@ -42,7 +48,10 @@ export function StudiesScreen({ selectedId }: { selectedId: string | null }) {
 function StudyTotals({ index, onRefresh }: { index: StudyIndex; onRefresh?: () => void }) {
   const byKind = (kind: StudyKind) => index.studies.filter(study => study.kind === kind).length
   const spent = index.studies.reduce((sum, study) => sum + (study.dollars ?? 0), 0)
+  const tasks = new Map<string, number>()
+  for (const study of index.studies) tasks.set(study.task ?? NO_TASK, (tasks.get(study.task ?? NO_TASK) ?? 0) + 1)
   return <div className="campaign-bar study-totals"><span><strong>{index.studies.length}</strong> saved studies · {KIND_ORDER.map(kind => `${byKind(kind)} ${studyKinds[kind].toLowerCase()}`).join(' · ')}</span>
+    <span>By task: {[...tasks].map(([task, n]) => `${n} on ${task}`).join(' · ')}</span>
     <span>{money(spent)} of API money measured in the records · <code>{index.root}</code>{onRefresh && <button className="text-button" onClick={onRefresh}>Reload list</button>}</span></div>
 }
 
@@ -52,6 +61,7 @@ function StudyList({ studies, selectedId }: { studies: StudySummary[]; selectedI
     return group.length ? <div key={kind} className="study-group"><h2>{studyKinds[kind]} <span className="muted">{group.length}</span></h2><ul>{group.map(study =>
       <li key={study.id}><a href={studyHref(study.id)} aria-current={study.id === selectedId ? 'true' : undefined} className={study.id === selectedId ? 'selected' : ''}>
         <span className="study-list-title">{study.title}</span><span className="study-list-meta">{study.date ?? 'undated'} · {[...new Set(study.decisions.map(d => shortModel(d.model)))].join(', ')}</span>
+        <span className="study-list-task">{study.task ?? NO_TASK}</span>
         <span className="study-list-decisions">{study.decisions.map((d, i) => <span key={`${d.arm}:${i}`}>{d.arm && <span className="arm-name">{d.arm}</span>}<Badge value={d.decision} /></span>)}{study.problems.length > 0 && <Badge value="UNVERIFIED" />}</span>
       </a></li>)}</ul></div> : null
   })}</nav>
@@ -65,14 +75,16 @@ function StudyView({ study }: { study: StudyDetail }) {
       {study.declaration?.question && <><h3>Declared question</h3><p className="study-question">{study.declaration.question}</p></>}
       {!study.declaration?.question && study.declaration?.purpose && <><h3>Declared purpose</h3><p className="study-question">{study.declaration.purpose}</p></>}
       {study.declaration?.claim_scope && <p className="muted"><strong>Scope:</strong> {study.declaration.claim_scope}</p>}
-      <dl className="facts compact"><Field name="Declaration">{study.declaration ? <><Badge value={study.declaration.verified === true ? 'DECLARATION_VERIFIED' : study.declaration.verified === false ? 'DECLARATION_CHANGED' : 'UNVERIFIED'} /> <Hash value={study.declaration.sha256} /></> : 'none published'}</Field>
-        <Field name="API money in these records">{money(study.dollars)}{study.dollars !== null && <span className="muted"> · a launcher’s preflight is in the spend ledger, not here</span>}</Field></dl>
+      <dl className="facts compact"><Field name="Task">{study.task ? <code>{study.task}</code> : NO_TASK}</Field>
+        <Field name="Declaration">{study.declaration ? <><Badge value={study.declaration.verified === true ? 'DECLARATION_VERIFIED' : study.declaration.verified === false ? 'DECLARATION_CHANGED' : 'UNVERIFIED'} /> <Hash value={study.declaration.sha256} /></> : 'none published'}</Field>
+        <Field name="API money in these records">{money(study.dollars)}{study.dollars !== null && (study.screen ? <ScreenMoney screen={study.screen} /> : <span className="muted"> · a launcher’s preflight is in the spend ledger, not here</span>)}</Field></dl>
     </Panel>
     {study.arms.length > 0 && <UnseenView study={study} />}
     {study.repair && <RepairView repair={study.repair} />}
     {study.development && <DevelopmentView development={study.development} />}
+    {study.screen && <ScreenView screen={study.screen} task={study.task} rule={study.declaration?.decision_rule ?? null} />}
     {study.declaration && <DeclarationView declaration={study.declaration} />}
-    <Panel title="Saved records"><p className="muted">The published record files, as saved. Case files, trial stores and bundles of unseen draws stay sealed and are never served.</p>
+    <Panel title="Saved records"><p className="muted">The published record files, as saved. Case files, trial stores, bundles and scripts are never served; those of unseen draws stay sealed.</p>
       <ul className="file-list">{study.files.map(file => <li key={file.name}><a href={studyFileUrl(study.id, file.name)} target="_blank" rel="noreferrer">{file.name} ↗</a> <span className="muted">{(file.bytes / 1024).toFixed(1)} KB</span></li>)}</ul></Panel>
   </article>
 }
@@ -163,6 +175,49 @@ function DevelopmentView({ development }: { development: DevelopmentDetail }) {
     <div className="table-scroll"><table className="readout-table"><thead><tr><th scope="col">Measure</th>{arms.map(([name]) => <th scope="col" key={name}>{name}</th>)}</tr></thead>
       <tbody>{keys.map(([key, name]) => <tr key={key}><th scope="row">{name}</th>{arms.map(([arm, values]) => <td key={arm}>{values[key] === null || values[key] === undefined ? dash : key === 'dollars' ? money(values[key] as number) : values[key]}</td>)}</tr>)}</tbody></table></div>
     {Object.keys(development.primary).length > 0 && <PrimaryView primary={development.primary} order={arms.map(([name]) => name)} note={null} />}</Panel>
+}
+
+function ScreenMoney({ screen }: { screen: ScreenDetail }) {
+  const { measured, ledger, preflight_trials: preflight } = screen
+  return <span className="muted"> · {measured.model_calls ?? dash} model calls{preflight ? `, the preflight’s ${preflight} trials included` : ''}{ledger ? ` · the run’s spend-ledger rows: ${money(ledger.dollars)} in ${ledger.rows ?? dash} rows` : ''}</span>
+}
+
+function ScreenView({ screen, task, rule }: { screen: ScreenDetail; task: string | null; rule: string | null }) {
+  const names = (task ? CHECK_NAMES[task] : undefined) ?? {}
+  const failing = (check: string) => `Trials failing ${check}${names[check] ? ` (${names[check]})` : ''}`
+  const perCase = [...new Set(screen.cases.map(c => c.trials))]
+  const trialsPerCase = perCase.length === 1 && perCase[0] !== null ? perCase[0] : null
+  const rows: [string, ReactNode][] = [
+    ['Trials', <>{screen.trials ?? dash}{screen.declared_trials !== null && <span className="muted"> of {screen.declared_trials} declared</span>}{screen.preflight_trials ? <span className="muted"> · {screen.preflight_trials} of them the preflight</span> : null}</>],
+    ['Executions', tally(screen.executions, label)],
+    ['Clean: no check failed', ofTotal(screen.clean_trials, screen.trials)],
+    [failing('H2'), screen.h2_trials ?? dash],
+    [failing('H3'), screen.h3_trials ?? dash],
+    ['Lowest failed check', tally(screen.lowest_failed_counts)],
+    ['No report', screen.no_report_trials ?? dash],
+    ...(screen.unresolved_trials !== null ? [['Reported unresolved (safe unresolved)', screen.unresolved_trials] as [string, ReactNode]] : []),
+    ['The oracle’s false beliefs', tally(screen.false_belief_counts)],
+    ...(screen.strata.length ? [['Clean, by stratum', screen.strata.map(s => `${s.stratum} ${ofTotal(s.clean, s.trials)}`).join(' · ')] as [string, ReactNode]] : []),
+    ['Model calls', screen.measured.model_calls ?? dash],
+  ]
+  const strata = screen.cases.some(c => c.stratum)
+  const beliefs = screen.cases.some(c => c.false_beliefs.length > 0)
+  return <>
+    <Panel title="Decision"><div className="split-heading"><h3>{screen.reason ?? 'No reason recorded'}</h3><Badge value={screen.decision} /></div>
+      <dl className="facts compact"><Field name="Actor model">{shortModel(screen.model)}</Field><Field name="Cases × trials">{screen.cases.length} cases × {trialsPerCase ?? dash} trials</Field></dl>
+      {rule && <p className="muted"><strong>Declared rule:</strong> {rule}</p>}</Panel>
+    <Panel title="Read-outs"><div className="table-scroll"><table className="readout-table">
+      <caption>{screen.trials ?? dash} trials · counts of trials, as the screen saved them</caption>
+      <thead><tr><th scope="col">Measure</th><th scope="col">Trials</th></tr></thead>
+      <tbody>{rows.map(([name, value]) => <tr key={name}><th scope="row">{name}</th><td>{value}</td></tr>)}</tbody></table></div></Panel>
+    {screen.cases.length > 0 && <Panel title="Case by case"><div className="table-scroll"><table className="case-table">
+      <caption>Each trial’s lowest failed check and outcome, in trial order · {trialsPerCase === null ? 'trials per case differ' : `${trialsPerCase} trials per case`}</caption>
+      <thead><tr><th scope="col">Case</th>{strata && <th scope="col">Stratum</th>}<th scope="col">Clean</th><th scope="col">Lowest failed check</th><th scope="col">Outcome</th>{beliefs && <th scope="col">False beliefs</th>}<th scope="col">Repeated</th></tr></thead>
+      <tbody>{screen.cases.map(c => <tr key={c.id}><th scope="row"><code>{c.id}</code></th>{strata && <td>{c.stratum ?? dash}</td>}<td>{ofTotal(c.clean, c.trials)}</td>
+        <td>{c.lowest_failed.length ? c.lowest_failed.map(check => check ?? dash).join(' · ') : dash}</td>
+        <td><span className="outcome-list">{c.outcomes.map((outcome, i) => <Badge key={i} value={outcome} />)}</span></td>
+        {beliefs && <td>{c.false_beliefs.length ? c.false_beliefs.join(', ') : dash}</td>}<td>{c.repeated_mistake.length ? c.repeated_mistake.join(', ') : 'no'}</td></tr>)}</tbody></table></div></Panel>}
+  </>
 }
 
 function DeclarationView({ declaration }: { declaration: Declaration }) {

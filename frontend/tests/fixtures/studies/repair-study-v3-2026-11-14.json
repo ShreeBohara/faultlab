@@ -363,6 +363,8 @@
   ]
  },
  "schema": "faultlab-study/v1",
+ "screen": null,
  "started_at": "2026-11-15T06:16:42.675927+00:00",
+ "task": "orders.upgrade_then_confirm/v1",
  "title": "Repair study v3"
 }

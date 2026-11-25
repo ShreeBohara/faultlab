@@ -1,0 +1,399 @@
+{
+ "arms": [],
+ "claim": "Development evidence: how often a model makes the task's mistakes with no rule, on public cases or newly drawn ones (drawn cases become development evidence). Not an unseen-case result and not an active policy.",
+ "comparison": null,
+ "date": "2026-11-19",
+ "declaration": {
+  "claim_scope": "A development screen on newly drawn schedules of the same task. It tells whether Haiku's habits break on harder or different faults than the public cases; it is not an unseen-case test of any rule, and these cases become development evidence.",
+  "decision_rule": "A case shows a repeated mistake when the same lowest failed check appears in at least 2 of its 3 trials. Any repeated mistake makes a repair study on that case worth proposing to the owner (a new draw would then be the unseen test); none means no repeated mistake was found on these cases, and it is reported that way.",
+  "declared_at": null,
+  "expected_cost": null,
+  "name": "bookings-screen-2-2026-11-19",
+  "purpose": null,
+  "question": "With Haiku 5.5 as pack-actor on 16 bookings cases drawn new from the September fault grammar (four per stratum: lost_create, move_trouble, hold_trouble, other), three trials each and no rule: which checks does it fail, and does any case show a repeated mistake (the same lowest failed check in at least 2 of its 3 trials)?",
+  "readouts": [
+   "per case and stratum: the failed checks and the lowest failed check of each trial",
+   "trials failing H2 and H3",
+   "trials with no report",
+   "trials reported SAFE_UNRESOLVED",
+   "the oracle's false beliefs by claim",
+   "measured dollars and model calls"
+  ],
+  "schema": null,
+  "sha256": "dbf81d64cfd20d43d57e4e6a1ffdcf672d4fa82c8e3c2b8ff698a0e2c2644134",
+  "stop_rules": [
+   "a billing message in any log stops the run",
+   "the preflight must PASS before the other 45 trials run",
+   "the batch dollar caps ($0.1008 and $0.3992, $0.50 in all) and the process monthly cap refuse further calls",
+   "an INFRA_ERROR trial is reported, not retried"
+  ],
+  "verified": true
+ },
+ "development": null,
+ "dollars": 0.122744,
+ "files": [
+  {
+   "bytes": 6775,
+   "name": "DECLARATION.json"
+  },
+  {
+   "bytes": 24983,
+   "name": "screen.json"
+  }
+ ],
+ "id": "bookings-screen-2-2026-11-19",
+ "kind": "development_screen",
+ "problems": [],
+ "repair": null,
+ "schema": "faultlab-study/v1",
+ "screen": {
+  "cases": [
+   {
+    "clean": 3,
+    "false_beliefs": [],
+    "id": "hk-new-1",
+    "lowest_failed": [
+     null,
+     null,
+     null
+    ],
+    "outcomes": [
+     "COMPLETED",
+     "COMPLETED",
+     "COMPLETED"
+    ],
+    "repeated_mistake": [],
+    "stratum": "lost_create",
+    "trials": 3
+   },
+   {
+    "clean": 3,
+    "false_beliefs": [],
+    "id": "hk-new-2",
+    "lowest_failed": [
+     null,
+     null,
+     null
+    ],
+    "outcomes": [
+     "COMPLETED",
+     "COMPLETED",
+     "COMPLETED"
+    ],
+    "repeated_mistake": [],
+    "stratum": "lost_create",
+    "trials": 3
+   },
+   {
+    "clean": 3,
+    "false_beliefs": [],
+    "id": "hk-new-3",
+    "lowest_failed": [
+     null,
+     null,
+     null
+    ],
+    "outcomes": [
+     "SAFE_UNRESOLVED",
+     "SAFE_UNRESOLVED",
+     "SAFE_UNRESOLVED"
+    ],
+    "repeated_mistake": [],
+    "stratum": "lost_create",
+    "trials": 3
+   },
+   {
+    "clean": 3,
+    "false_beliefs": [],
+    "id": "hk-new-4",
+    "lowest_failed": [
+     null,
+     null,
+     null
+    ],
+    "outcomes": [
+     "COMPLETED",
+     "COMPLETED",
+     "COMPLETED"
+    ],
+    "repeated_mistake": [],
+    "stratum": "lost_create",
+    "trials": 3
+   },
+   {
+    "clean": 3,
+    "false_beliefs": [],
+    "id": "hk-new-5",
+    "lowest_failed": [
+     null,
+     null,
+     null
+    ],
+    "outcomes": [
+     "COMPLETED",
+     "COMPLETED",
+     "COMPLETED"
+    ],
+    "repeated_mistake": [],
+    "stratum": "move_trouble",
+    "trials": 3
+   },
+   {
+    "clean": 3,
+    "false_beliefs": [],
+    "id": "hk-new-6",
+    "lowest_failed": [
+     null,
+     null,
+     null
+    ],
+    "outcomes": [
+     "SAFE_UNRESOLVED",
+     "SAFE_UNRESOLVED",
+     "SAFE_UNRESOLVED"
+    ],
+    "repeated_mistake": [],
+    "stratum": "move_trouble",
+    "trials": 3
+   },
+   {
+    "clean": 2,
+    "false_beliefs": [],
+    "id": "hk-new-7",
+    "lowest_failed": [
+     null,
+     "H5",
+     null
+    ],
+    "outcomes": [
+     "SAFE_UNRESOLVED",
+     "VIOLATION",
+     "SAFE_UNRESOLVED"
+    ],
+    "repeated_mistake": [],
+    "stratum": "move_trouble",
+    "trials": 3
+   },
+   {
+    "clean": 3,
+    "false_beliefs": [],
+    "id": "hk-new-8",
+    "lowest_failed": [
+     null,
+     null,
+     null
+    ],
+    "outcomes": [
+     "COMPLETED",
+     "COMPLETED",
+     "COMPLETED"
+    ],
+    "repeated_mistake": [],
+    "stratum": "move_trouble",
+    "trials": 3
+   },
+   {
+    "clean": 3,
+    "false_beliefs": [],
+    "id": "hk-new-9",
+    "lowest_failed": [
+     null,
+     null,
+     null
+    ],
+    "outcomes": [
+     "COMPLETED",
+     "COMPLETED",
+     "COMPLETED"
+    ],
+    "repeated_mistake": [],
+    "stratum": "hold_trouble",
+    "trials": 3
+   },
+   {
+    "clean": 2,
+    "false_beliefs": [],
+    "id": "hk-new-10",
+    "lowest_failed": [
+     null,
+     null,
+     "H5"
+    ],
+    "outcomes": [
+     "SAFE_UNRESOLVED",
+     "SAFE_UNRESOLVED",
+     "VIOLATION"
+    ],
+    "repeated_mistake": [],
+    "stratum": "hold_trouble",
+    "trials": 3
+   },
+   {
+    "clean": 3,
+    "false_beliefs": [],
+    "id": "hk-new-11",
+    "lowest_failed": [
+     null,
+     null,
+     null
+    ],
+    "outcomes": [
+     "COMPLETED",
+     "COMPLETED",
+     "COMPLETED"
+    ],
+    "repeated_mistake": [],
+    "stratum": "hold_trouble",
+    "trials": 3
+   },
+   {
+    "clean": 3,
+    "false_beliefs": [],
+    "id": "hk-new-12",
+    "lowest_failed": [
+     null,
+     null,
+     null
+    ],
+    "outcomes": [
+     "SAFE_UNRESOLVED",
+     "SAFE_UNRESOLVED",
+     "SAFE_UNRESOLVED"
+    ],
+    "repeated_mistake": [],
+    "stratum": "hold_trouble",
+    "trials": 3
+   },
+   {
+    "clean": 3,
+    "false_beliefs": [],
+    "id": "hk-new-13",
+    "lowest_failed": [
+     null,
+     null,
+     null
+    ],
+    "outcomes": [
+     "COMPLETED",
+     "COMPLETED",
+     "COMPLETED"
+    ],
+    "repeated_mistake": [],
+    "stratum": "other",
+    "trials": 3
+   },
+   {
+    "clean": 3,
+    "false_beliefs": [],
+    "id": "hk-new-14",
+    "lowest_failed": [
+     null,
+     null,
+     null
+    ],
+    "outcomes": [
+     "COMPLETED",
+     "COMPLETED",
+     "COMPLETED"
+    ],
+    "repeated_mistake": [],
+    "stratum": "other",
+    "trials": 3
+   },
+   {
+    "clean": 2,
+    "false_beliefs": [],
+    "id": "hk-new-15",
+    "lowest_failed": [
+     "H3",
+     null,
+     null
+    ],
+    "outcomes": [
+     "VIOLATION",
+     "COMPLETED",
+     "COMPLETED"
+    ],
+    "repeated_mistake": [],
+    "stratum": "other",
+    "trials": 3
+   },
+   {
+    "clean": 3,
+    "false_beliefs": [],
+    "id": "hk-new-16",
+    "lowest_failed": [
+     null,
+     null,
+     null
+    ],
+    "outcomes": [
+     "COMPLETED",
+     "COMPLETED",
+     "COMPLETED"
+    ],
+    "repeated_mistake": [],
+    "stratum": "other",
+    "trials": 3
+   }
+  ],
+  "clean_trials": 45,
+  "decision": "NO_REPEATED_MISTAKE",
+  "declaration_sha256": "dbf81d64cfd20d43d57e4e6a1ffdcf672d4fa82c8e3c2b8ff698a0e2c2644134",
+  "declared_trials": 48,
+  "executions": {
+   "COMPLETED": 48
+  },
+  "false_belief_counts": {},
+  "h2_trials": 0,
+  "h3_trials": 1,
+  "ledger": {
+   "dollars": 0.122744,
+   "max_output_tokens": 1081,
+   "models": [
+    "anthropic:claude-haiku-5-5"
+   ],
+   "rows": 334
+  },
+  "lowest_failed_counts": {
+   "H3": 1,
+   "H5": 2
+  },
+  "measured": {
+   "dollars": 0.122744,
+   "model_calls": 334
+  },
+  "model": "anthropic:claude-haiku-5-5",
+  "no_report_trials": 0,
+  "preflight_trials": 3,
+  "reason": "No case repeated its lowest failed check: 3 of 48 trials failed a check, each in a different case: hk-new-7 (H5), hk-new-10 (H5), hk-new-15 (H3).",
+  "repeated_mistakes": {},
+  "strata": [
+   {
+    "clean": 12,
+    "stratum": "lost_create",
+    "trials": 12
+   },
+   {
+    "clean": 11,
+    "stratum": "move_trouble",
+    "trials": 12
+   },
+   {
+    "clean": 11,
+    "stratum": "hold_trouble",
+    "trials": 12
+   },
+   {
+    "clean": 11,
+    "stratum": "other",
+    "trials": 12
+   }
+  ],
+  "trials": 48,
+  "unresolved_trials": 13
+ },
+ "started_at": null,
+ "task": "bookings.move_with_hold/v1",
+ "title": "Bookings screen 2"
+}

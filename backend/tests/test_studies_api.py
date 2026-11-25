@@ -11,6 +11,7 @@ from app.main import create_app
 
 ARTIFACTS = Path(__file__).resolve().parents[2] / "artifacts"
 C4 = "unseen-comparison-4-2026-11-15"
+SCREENS = ("bookings-screen-1-2026-11-19", "bookings-screen-2-2026-11-19")
 
 
 def client_for(root: Path | str | None) -> TestClient:
@@ -45,6 +46,31 @@ def test_list_detail_and_record_file(tmp_path):
     assert detail.status_code == 200 and detail.json()["schema"] == "faultlab-study/v1"
     assert [arm["decision"] for arm in detail.json()["arms"]] == ["NOT_TRANSFERRED", "TRANSFERRED"]
     assert record.status_code == 200 and record.json()["decision"] == "TRANSFERRED"
+
+
+def test_the_bookings_screens_name_their_task_and_serve_only_their_record_files():
+    """The two saved bookings screens, from the default root: development evidence on the bookings task. Every other study
+    names the orders task. A screen's case file, scripts and stores are never served."""
+    with client_for(None) as client:
+        index = client.get("/api/studies").json()
+        details = {study_id: client.get(f"/api/studies/{study_id}") for study_id in SCREENS}
+        record = client.get(f"/api/studies/{SCREENS[1]}/files/screen.json")
+        refused = [client.get(f"/api/studies/{SCREENS[1]}/files/{name}") for name in (
+            "cases.json", "launch.sh", "readout.py", "run_stage.py", "write_declaration.py", "DECLARATION.sha256", "preflight.sqlite3")]
+    listed = {study["id"]: study for study in index["studies"]}
+    for study_id in SCREENS:
+        summary, response = listed[study_id], details[study_id]
+        assert summary["kind"] == "development_screen" and summary["task"] == "bookings.move_with_hold/v1"
+        assert summary["claim"].startswith("Development evidence") and "Not an unseen-case result and not an active policy" in summary["claim"]
+        assert [d["decision"] for d in summary["decisions"]] == ["NO_REPEATED_MISTAKE"] and summary["problems"] == []
+        body = response.json()
+        assert response.status_code == 200 and body["task"] == summary["task"] and body["declaration"]["verified"] is True
+        assert (body["screen"]["h2_trials"], body["screen"]["false_belief_counts"]) == (0, {})
+        assert [f["name"] for f in body["files"]] == ["DECLARATION.json", "screen.json"]
+    assert {study["task"] for study in index["studies"] if study["kind"] != "development_screen"} == {"orders.upgrade_then_confirm/v1"}
+    assert record.status_code == 200 and record.json()["summary"]["unresolved_trials"] == 13
+    for response in refused:
+        assert response.status_code == 404 and response.json()["error"]["code"] == "STUDY_NOT_FOUND", response.request.url
 
 
 def test_unknown_names_and_unpublished_files_are_not_found(tmp_path):
@@ -108,4 +134,4 @@ def test_the_study_pages_answer_where_the_server_runs_without_the_repository_roo
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr[-2000:]
     status, count = result.stdout.split()
-    assert status == "200" and int(count) >= 16
+    assert status == "200" and int(count) >= 18

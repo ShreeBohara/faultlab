@@ -1,18 +1,21 @@
 """The saved study records, read for people: the dashboard's study pages and anything else that browses results.
 
 A study folder (one under ``artifacts/``, for example) publishes a declaration and one kind of record: unseen-case study
-records with a comparison, one unseen-case study record, a repair study record, or a development check's read-outs. This
-module lists those folders and summarizes each record with the same read-outs ``faultlab study compare`` prints.
+records with a comparison, one unseen-case study record, a repair study record, a development check's read-outs, or a
+development screen's read-outs (``screen.json``). This module lists those folders, names each study's task (the pack its
+declaration and records name), and summarizes each record with the same read-outs ``faultlab study compare`` prints.
 
-Offline and read-only. It reads the published record files named in ``record_files`` and nothing else: no case file,
-trial store, bundle or world, so a sealed draw stays sealed. It calls no provider and refuses any path outside the folder
-it was given, a symbolic link included.
+Offline and read-only. It reads the published record files that ``record_file`` serves, and a declaration's published
+sha256, and nothing else: no case file (a screen's ``cases.json`` included), trial store, bundle, script or world, so a
+sealed draw stays sealed. It calls no provider and refuses any path outside the folder it was given, a symbolic link
+included.
 """
 
 from __future__ import annotations
 
 from hashlib import sha256
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -24,8 +27,11 @@ STUDY_SCHEMA = "faultlab-study/v1"
 STUDY_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 ARM = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 POLICY_FILE = re.compile(r"^policy[A-Za-z0-9_.-]{0,64}\.json$")
+# A task is named by its pack id, for example orders.upgrade_then_confirm/v1 or bookings.move_with_hold/v1.
+TASK_ID = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+/v[0-9]+$")
+SHA256 = re.compile(r"^[a-f0-9]{64}$")
 MAX_RECORD_BYTES = 16 * 1024 * 1024
-KINDS = ("unseen_comparison", "unseen_study", "repair_study", "development_check")
+KINDS = ("unseen_comparison", "unseen_study", "repair_study", "development_check", "development_screen")
 # What each kind of record may claim, in the project's terms: development qualification, unseen-case results and an active
 # policy are different claims.
 CLAIMS = {
@@ -33,6 +39,8 @@ CLAIMS = {
     "unseen_study": "Unseen-case result on new schedules of the same task, fixtures and fault types. Not an active policy.",
     "repair_study": "Development qualification on the public cases. Not an unseen-case result and not an active policy.",
     "development_check": "Development check on a public case: it decides whether an unseen-case test is worth running.",
+    "development_screen": "Development evidence: how often a model makes the task's mistakes with no rule, on public cases or newly "
+                          "drawn ones (drawn cases become development evidence). Not an unseen-case result and not an active policy.",
 }
 _DATE = re.compile(r"(\d{4}-\d{2}-\d{2})$")
 _WORDS = {"api": "API", "dev": "dev"}
@@ -65,7 +73,7 @@ class StudyArchive:
                     studies.append(self._summary(folder, kind))
                 except (OSError, ValueError, KeyError, TypeError, StudyNotFound) as error:
                     studies.append({"id": folder.name, "kind": kind, "title": _title(folder.name), "date": _date(folder.name, None, None), "started_at": None,
-                                    "claim": CLAIMS[kind], "question": None, "decisions": [], "dollars": None, "declaration": None,
+                                    "claim": CLAIMS[kind], "task": None, "question": None, "decisions": [], "dollars": None, "declaration": None,
                                     "problems": [f"the records could not be read: {type(error).__name__}"]})
         studies.sort(key=lambda s: (s["date"] or "", s["started_at"] or "", s["id"]), reverse=True)
         return {"schema": INDEX_SCHEMA, "root": str(self.root), "studies": studies}
@@ -78,27 +86,37 @@ class StudyArchive:
             raise StudyNotFound(study_id)
         declaration, declared = _declaration(folder, self._read_bytes)
         detail: dict[str, Any] = {"schema": STUDY_SCHEMA, "id": study_id, "kind": kind, "title": _title(study_id), "claim": CLAIMS[kind],
-                                  "declaration": declaration, "arms": [], "comparison": None, "repair": None, "development": None,
-                                  "files": self._files(folder), "problems": []}
+                                  "task": None, "declaration": declaration, "arms": [], "comparison": None, "repair": None,
+                                  "development": None, "screen": None, "files": self._files(folder), "problems": []}
         record_dates: list[str | None] = []
+        tasks = _named_task(declared)
         if kind in ("unseen_comparison", "unseen_study"):
             comparison = self._read(folder / "comparison.json") if kind == "unseen_comparison" else None
             for name, path in _unseen_records(folder, comparison):
                 record = self._read(path)
                 detail["arms"].append(_unseen_arm(name, path.relative_to(folder).as_posix(), record, declared))
                 record_dates.append(record.get("created_at"))
+                tasks += _named_task(record)
             if comparison is not None:
                 detail["comparison"] = {"order": comparison.get("order"), "primary": comparison.get("primary"), "note": comparison.get("note")}
         elif kind == "repair_study":
             record = self._read(folder / "repair-study.json")
             detail["repair"] = _repair(record)
             record_dates.append(record.get("created_at"))
-        else:
+            tasks += _named_task(record)
+        elif kind == "development_check":
             detail["development"] = _development(self._read(folder / "readouts.json"), declared)
+        else:
+            detail["screen"] = _screen(self._read(folder / "screen.json"), declared)
         started = sorted(d for d in record_dates if isinstance(d, str))
         detail["started_at"] = started[0] if started else None
         detail["date"] = _date(study_id, declaration, detail["started_at"])
         detail["dollars"] = _dollars(detail)
+        detail["task"], task_problem = _task(tasks)
+        if task_problem:
+            detail["problems"].append(task_problem)
+        if detail["screen"] is not None:
+            detail["problems"] += _screen_problems(detail["screen"], declaration)
         if declaration is None:
             detail["problems"].append("no declaration is published with this study")
         elif declaration["verified"] is False:
@@ -123,11 +141,13 @@ class StudyArchive:
             decisions = [{"arm": None, "decision": detail["repair"]["decision"], "model": detail["repair"]["model"], "presentation": None}]
         if detail["development"] is not None:
             decisions = [{"arm": None, "decision": detail["development"]["decision"], "model": detail["development"]["model"], "presentation": None}]
+        if detail["screen"] is not None:
+            decisions = [{"arm": None, "decision": detail["screen"]["decision"], "model": detail["screen"]["model"], "presentation": None}]
         question = None
         if declaration is not None:
             question = declaration["question"] or declaration["purpose"]
         return {"id": detail["id"], "kind": kind, "title": detail["title"], "date": detail["date"], "started_at": detail["started_at"],
-                "claim": detail["claim"],
+                "claim": detail["claim"], "task": detail["task"],
                 "question": question, "decisions": decisions, "dollars": detail["dollars"],
                 "declaration": None if declaration is None else {"sha256": declaration["sha256"], "verified": declaration["verified"]},
                 "problems": detail["problems"]}
@@ -161,7 +181,8 @@ class StudyArchive:
             return False
 
     def _files(self, folder: Path) -> list[dict]:
-        names = [name for name in ("DECLARATION.json", "comparison.json", "unseen-study.json", "repair-study.json", "readouts.json")
+        """The record files a study publishes, by name: never a case file, store, bundle or script beside them."""
+        names = [name for name in ("DECLARATION.json", "comparison.json", "unseen-study.json", "repair-study.json", "readouts.json", "screen.json")
                  if (folder / name).is_file()]
         names += sorted(p.name for p in folder.iterdir() if p.is_file() and POLICY_FILE.match(p.name))
         if (folder / "comparison.json").is_file():
@@ -183,6 +204,8 @@ def _kind(folder: Path) -> str | None:
         return "repair_study"
     if (folder / "readouts.json").is_file() and (folder / "DECLARATION.json").is_file():
         return "development_check"
+    if (folder / "screen.json").is_file() and (folder / "DECLARATION.json").is_file():
+        return "development_screen"
     return None
 
 
@@ -232,9 +255,10 @@ def _declaration(folder: Path, read_bytes) -> tuple[dict | None, dict]:
     if not isinstance(value, dict):
         raise ValueError("DECLARATION.json is not a JSON object")
     readouts = value.get("comparison_readouts", value.get("pre_registered_readouts", value.get("readouts")))
+    # A screen's declaration states its scope as "claim".
     return {"sha256": digest, "verified": verified, "schema": _text(value.get("schema")), "name": _text(value.get("name")),
             "declared_at": _text(value.get("declared_at")), "purpose": _text(value.get("purpose")), "question": _text(value.get("question")),
-            "claim_scope": _text(value.get("claim_scope")), "decision_rule": _text(value.get("decision_rule")),
+            "claim_scope": _text(value.get("claim_scope")) or _text(value.get("claim")), "decision_rule": _text(value.get("decision_rule")),
             "readouts": _lines(readouts), "stop_rules": _lines(value.get("stop_rules")),
             "expected_cost": _text(value.get("expected_cost"))}, value
 
@@ -333,8 +357,129 @@ def _development(readouts: dict, declared: dict) -> dict:
             "primary": primary}
 
 
+def _object(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _list(value: Any) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _count(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _counts(value: Any) -> dict[str, int]:
+    return {key: n for key, n in _object(value).items() if isinstance(key, str) and _count(n) is not None}
+
+
+def _number(value: Any) -> float | None:
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
+
+
+def _natural(case_id: str) -> tuple:
+    """hk-new-2 before hk-new-10."""
+    return tuple((0, int(part), "") if part.isdigit() else (1, 0, part) for part in re.split(r"(\d+)", case_id))
+
+
+def _named_task(value: dict) -> list[str]:
+    """The task (pack id) a declaration or record names in its design, if it names one."""
+    pack = _object(value.get("design")).get("pack_id")
+    return [pack] if isinstance(pack, str) and pack.strip() else []
+
+
+def _task(named: list[str]) -> tuple[str | None, str | None]:
+    """The study's task and, when its declaration and records disagree or name it oddly, the problem instead."""
+    names = sorted(set(named))
+    if not names:
+        return None, None
+    if len(names) > 1:
+        return None, "the declaration and records name different tasks: " + ", ".join(names)
+    if not TASK_ID.match(names[0]):
+        return None, "the records name their task in an unrecognised form"
+    return names[0], None
+
+
+def _screen(record: dict, declared: dict) -> dict:
+    """A development screen's read-outs (``screen.json``, written by the screen's read-out script from its trial stores):
+    its decision by the declared rule, the summary's counts, and each case's lowest failed check per trial, in the
+    declaration's case order. The screen's case file is not read: case ids and strata come from these records."""
+    summary = _object(record.get("summary"))
+    decision = summary.get("decision")
+    if not isinstance(decision, str) or not decision:
+        raise ValueError("screen.json records no decision")
+    design = _object(declared.get("design"))
+    declared_cases = [case for case in _list(design.get("cases")) if isinstance(case, str)]
+    order = {case: i for i, case in enumerate(declared_cases)}
+    rows = {case: row for case, row in _object(record.get("per_case")).items() if isinstance(row, dict)}
+    cases = []
+    for case_id in sorted(rows, key=lambda case: (order.get(case, len(order)), _natural(case))):
+        row = rows[case_id]
+        cases.append({"id": case_id, "stratum": _text(row.get("stratum")), "trials": _count(row.get("trials")), "clean": _count(row.get("clean")),
+                      "lowest_failed": [check if isinstance(check, str) else None for check in _list(row.get("lowest_failed"))],
+                      "outcomes": [outcome for outcome in _list(row.get("tasks")) if isinstance(outcome, str)],
+                      "repeated_mistake": [check for check in _list(row.get("repeated_mistake")) if isinstance(check, str)],
+                      "false_beliefs": sorted({claim for trial in _list(row.get("false_beliefs")) for claim in _list(trial) if isinstance(claim, str)})})
+    by_stratum = {name: _object(value) for name, value in _object(summary.get("by_stratum")).items() if isinstance(name, str)}
+    first_seen = {}
+    for case in cases:
+        first_seen.setdefault(case["stratum"], len(first_seen))
+    strata = [{"stratum": name, "trials": _count(by_stratum[name].get("trials")), "clean": _count(by_stratum[name].get("clean"))}
+              for name in sorted(by_stratum, key=lambda name: (first_seen.get(name, len(first_seen)), name))]
+    per_case = _count(design.get("trials_per_case"))
+    trials = [row for row in _list(record.get("trials")) if isinstance(row, dict)]
+    ledger = summary.get("ledger")
+    digest = summary.get("declaration_sha256")
+    actor = _object(declared.get("actor"))
+    return {"decision": decision, "reason": _screen_reason(cases, _count(summary.get("trials"))),
+            "model": _text(actor.get("model")) or _text(design.get("model")),
+            "trials": _count(summary.get("trials")), "declared_trials": len(declared_cases) * per_case if declared_cases and per_case else None,
+            "preflight_trials": sum(1 for row in trials if row.get("stage") == "preflight") if trials else None,
+            "clean_trials": _count(summary.get("clean_trials")), "h2_trials": _count(summary.get("h2_trials")),
+            "h3_trials": _count(summary.get("h3_trials")), "no_report_trials": _count(summary.get("no_report_trials")),
+            "unresolved_trials": _count(summary.get("unresolved_trials")), "executions": _counts(summary.get("executions")),
+            "lowest_failed_counts": _counts(summary.get("lowest_failed_counts")), "false_belief_counts": _counts(summary.get("false_belief_counts")),
+            "repeated_mistakes": {case: [check for check in _list(checks) if isinstance(check, str)]
+                                  for case, checks in _object(summary.get("repeated_mistakes")).items() if isinstance(case, str)},
+            "strata": strata, "cases": cases,
+            "declaration_sha256": digest if isinstance(digest, str) and SHA256.match(digest) else None,
+            "measured": {"dollars": _number(summary.get("measured_dollars")), "model_calls": _count(summary.get("model_calls"))},
+            "ledger": None if not isinstance(ledger, dict) else {
+                "dollars": _number(ledger.get("dollars")), "rows": _count(ledger.get("rows")),
+                "models": [model for model in _list(ledger.get("models")) if isinstance(model, str)],
+                "max_output_tokens": _count(ledger.get("max_output_tokens"))}}
+
+
+def _screen_reason(cases: list[dict], trials: int | None) -> str:
+    """The decision's grounds in words, from each case's lowest failed checks (the declared rule counts repeats within a
+    case, and the read-out script marks each case's repeats)."""
+    repeated = [f"{case['id']} ({', '.join(case['repeated_mistake'])})" for case in cases if case["repeated_mistake"]]
+    if repeated:
+        return f"Repeated lowest failed check: {', '.join(repeated)}."
+    failed = {case["id"]: [check for check in case["lowest_failed"] if check] for case in cases}
+    failed = {case: checks for case, checks in failed.items() if checks}
+    if not failed:
+        return "No trial failed a check."
+    count = sum(len(checks) for checks in failed.values())
+    where = "each in a different case" if len(failed) == count else f"in {len(failed)} cases"
+    listed = ", ".join(f"{case} ({', '.join(checks)})" for case, checks in failed.items())
+    return f"No case repeated its lowest failed check: {count}{'' if trials is None else f' of {trials}'} trials failed a check, {where}: {listed}."
+
+
+def _screen_problems(screen: dict, declaration: dict | None) -> list[str]:
+    problems = []
+    named = screen["declaration_sha256"]
+    if declaration is not None and named is not None and named != declaration["sha256"]:
+        problems.append("the read-outs name a different declaration")
+    repeats = any(case["repeated_mistake"] for case in screen["cases"]) or any(screen["repeated_mistakes"].values())
+    if (screen["decision"] == "NO_REPEATED_MISTAKE" and repeats) or (screen["decision"] == "REPEATED_MISTAKE_FOUND" and not repeats):
+        problems.append("the decision does not match the per-case read-outs")
+    return problems
+
+
 def _dollars(detail: dict) -> float | None:
-    """API money the records measured. A launcher's preflight trial is in the ledger, not in these records."""
+    """API money the records measured. A launcher's preflight trial is in the ledger, not in these records; a screen's
+    preflight trials are among its own."""
     values = []
     for arm in detail["arms"]:
         measured = arm.get("measured") or {}
@@ -343,6 +488,8 @@ def _dollars(detail: dict) -> float | None:
         values.append((detail["repair"].get("measured") or {}).get("dollars"))
     if detail["development"] is not None:
         values += [arm.get("dollars") for arm in detail["development"]["arms"].values()]
+    if detail["screen"] is not None:
+        values.append(detail["screen"]["measured"]["dollars"])
     known = [v for v in values if isinstance(v, (int, float))]
     return round(sum(known), 6) if known else None
 

@@ -3,11 +3,12 @@ import { object, request } from './api'
 // Saved study records (GET /api/studies, backend app/studies.py over faultlab.research.archive). Read-only: these
 // endpoints read published record files and never start a run or call a provider.
 
-export type StudyKind = 'unseen_comparison' | 'unseen_study' | 'repair_study' | 'development_check'
+export type StudyKind = 'unseen_comparison' | 'unseen_study' | 'repair_study' | 'development_check' | 'development_screen'
 export type StudyDecision = { arm: string | null; decision: string; model: string | null; presentation: string | null }
 export type DeclarationDigest = { sha256: string; verified: boolean | null }
+/** `task` is the pack the study's declaration and records name, e.g. orders.upgrade_then_confirm/v1; null when none does. */
 export type StudySummary = {
-  id: string; kind: StudyKind; title: string; date: string | null; started_at: string | null; claim: string
+  id: string; kind: StudyKind; title: string; date: string | null; started_at: string | null; claim: string; task: string | null
   question: string | null; decisions: StudyDecision[]; dollars: number | null; declaration: DeclarationDigest | null; problems: string[]
 }
 export type StudyIndex = { schema: 'faultlab-study-index/v1'; root: string; studies: StudySummary[] }
@@ -52,17 +53,36 @@ export type RepairDetail = {
   measured: Record<string, number | null> | null
 }
 export type DevelopmentDetail = { decision: string; model: string | null; arms: Record<string, Record<string, number | null>>; primary: Record<string, Record<string, unknown>> }
+/** One case of a development screen: the lowest failed check and the outcome of each trial, in trial order. */
+export type ScreenCase = {
+  id: string; stratum: string | null; trials: number | null; clean: number | null; lowest_failed: (string | null)[]; outcomes: string[]
+  repeated_mistake: string[]; false_beliefs: string[]
+}
+/** A development screen's read-outs (screen.json): a model with no rule, its decision by the declared rule, and counts of trials. */
+export type ScreenDetail = {
+  decision: string; reason: string | null; model: string | null
+  trials: number | null; declared_trials: number | null; preflight_trials: number | null; clean_trials: number | null
+  h2_trials: number | null; h3_trials: number | null; no_report_trials: number | null; unresolved_trials: number | null
+  executions: Record<string, number>; lowest_failed_counts: Record<string, number>; false_belief_counts: Record<string, number>
+  repeated_mistakes: Record<string, string[]>; strata: { stratum: string; trials: number | null; clean: number | null }[]
+  cases: ScreenCase[]; declaration_sha256: string | null
+  measured: { dollars: number | null; model_calls: number | null }
+  ledger: { dollars: number | null; rows: number | null; models: string[]; max_output_tokens: number | null } | null
+}
 export type StudyDetail = {
   schema: 'faultlab-study/v1'; id: string; kind: StudyKind; title: string; date: string | null; started_at: string | null; claim: string
-  declaration: Declaration | null; arms: StudyArm[]; comparison: { order: string[]; primary: PrimaryComparison; note: string | null } | null
-  repair: RepairDetail | null; development: DevelopmentDetail | null; files: { name: string; bytes: number }[]; dollars: number | null; problems: string[]
+  task: string | null; declaration: Declaration | null; arms: StudyArm[]; comparison: { order: string[]; primary: PrimaryComparison; note: string | null } | null
+  repair: RepairDetail | null; development: DevelopmentDetail | null; screen: ScreenDetail | null; files: { name: string; bytes: number }[]
+  dollars: number | null; problems: string[]
 }
 
 export const studyKinds: Record<StudyKind, string> = {
   unseen_comparison: 'Unseen-case comparisons', unseen_study: 'Unseen-case studies',
-  repair_study: 'Repair studies (development)', development_check: 'Development checks',
+  repair_study: 'Repair studies (development)', development_check: 'Development checks', development_screen: 'Development screens',
 }
 export const STUDY_ID = /^[a-z0-9][a-z0-9._-]{0,127}$/
+/** A task is named by its pack id, as the backend's archive accepts it. */
+export const TASK_ID = /^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+\/v[0-9]+$/
 const HASH = /^[a-f0-9]{64}$/
 const malformed = (what: string): never => { throw new Error(`Malformed saved ${what}. The last verified data is retained.`) }
 const text = (v: unknown): v is string => typeof v === 'string'
@@ -74,6 +94,7 @@ const optionalNumber = (v: unknown) => v === null || number(v)
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every(text)
 const counts = (v: unknown) => object(v) && Object.values(v).every(count)
 const kind = (v: unknown): v is StudyKind => typeof v === 'string' && v in studyKinds
+const optionalTask = (v: unknown) => v === null || (typeof v === 'string' && TASK_ID.test(v))
 
 function checkDigest(v: unknown, what: string) {
   if (v !== null && (!object(v) || !text(v.sha256) || !HASH.test(v.sha256) || !(v.verified === null || typeof v.verified === 'boolean'))) malformed(what)
@@ -84,7 +105,7 @@ export function validateStudyIndex(value: unknown): StudyIndex {
   const ids = new Set<string>()
   for (const study of value.studies) {
     if (!object(study) || !text(study.id) || !STUDY_ID.test(study.id) || ids.has(study.id) || !kind(study.kind) || !text(study.title)
-      || !optionalText(study.date) || !optionalText(study.started_at) || !text(study.claim) || !optionalText(study.question)
+      || !optionalText(study.date) || !optionalText(study.started_at) || !text(study.claim) || !optionalTask(study.task) || !optionalText(study.question)
       || !Array.isArray(study.decisions) || !optionalNumber(study.dollars) || !strings(study.problems)) return malformed('study list')
     for (const d of study.decisions) {
       if (!object(d) || !optionalText(d.arm) || !text(d.decision) || !optionalText(d.model) || !optionalText(d.presentation)) return malformed('study list')
@@ -122,9 +143,30 @@ function checkArm(arm: unknown) {
   }
 }
 
+function checkScreen(v: unknown) {
+  if (!object(v) || !text(v.decision) || !optionalText(v.reason) || !optionalText(v.model)
+    || !['trials', 'declared_trials', 'preflight_trials', 'clean_trials', 'h2_trials', 'h3_trials', 'no_report_trials', 'unresolved_trials'].every(key => optionalCount(v[key]))
+    || !counts(v.executions) || !counts(v.lowest_failed_counts) || !counts(v.false_belief_counts)
+    || !object(v.repeated_mistakes) || !Object.values(v.repeated_mistakes).every(strings) || !Array.isArray(v.strata) || !Array.isArray(v.cases)
+    || !(v.declaration_sha256 === null || (text(v.declaration_sha256) && HASH.test(v.declaration_sha256)))
+    || !object(v.measured) || !optionalNumber(v.measured.dollars) || !optionalCount(v.measured.model_calls)
+    || !(v.ledger === null || (object(v.ledger) && optionalNumber(v.ledger.dollars) && optionalCount(v.ledger.rows) && strings(v.ledger.models)
+      && optionalCount(v.ledger.max_output_tokens)))) malformed('screen read-outs')
+  const s = v as { strata: unknown[]; cases: unknown[] }
+  for (const stratum of s.strata) if (!object(stratum) || !text(stratum.stratum) || !optionalCount(stratum.trials) || !optionalCount(stratum.clean)) malformed('screen read-outs')
+  const ids = new Set<unknown>()
+  for (const c of s.cases) {
+    if (!object(c) || !text(c.id) || ids.has(c.id) || !optionalText(c.stratum) || !optionalCount(c.trials) || !optionalCount(c.clean)
+      || !Array.isArray(c.lowest_failed) || !c.lowest_failed.every(optionalText) || !strings(c.outcomes) || !strings(c.repeated_mistake)
+      || !strings(c.false_beliefs)) malformed('screen read-outs')
+    ids.add((c as { id: unknown }).id)
+  }
+}
+
 export function validateStudy(value: unknown, id: string): StudyDetail {
   if (!object(value) || value.schema !== 'faultlab-study/v1' || value.id !== id || !kind(value.kind) || !text(value.title) || !text(value.claim)
-    || !optionalText(value.date) || !Array.isArray(value.arms) || !Array.isArray(value.files) || !strings(value.problems) || !optionalNumber(value.dollars)) return malformed('study')
+    || !optionalTask(value.task) || !optionalText(value.date) || !Array.isArray(value.arms) || !Array.isArray(value.files) || !strings(value.problems)
+    || !optionalNumber(value.dollars)) return malformed('study')
   const declaration = value.declaration
   if (declaration !== null) {
     checkDigest(declaration, 'declaration')
@@ -144,6 +186,9 @@ export function validateStudy(value: unknown, id: string): StudyDetail {
   const development = value.development
   if ((value.kind === 'development_check') !== (development !== null)) return malformed('study')
   if (development !== null && (!object(development) || !text(development.decision) || !object(development.arms) || !object(development.primary))) return malformed('development check')
+  const screen = value.screen
+  if ((value.kind === 'development_screen') !== (screen !== null)) return malformed('study')
+  if (screen !== null) checkScreen(screen)
   for (const file of value.files) if (!object(file) || !text(file.name) || !count(file.bytes)) return malformed('study')
   return value as StudyDetail
 }

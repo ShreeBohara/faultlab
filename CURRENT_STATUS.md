@@ -1675,6 +1675,23 @@ order identities still match), and the September tests give 203 of 203. Follow-u
 the lock or locked at another version, or when a locked package needs a package the lock omits (checked under Mac
 and Linux rules). Replayed on the old lock it names `claude-agent-sdk`, and with the SDK alone added it names `mcp`. No provider call, no money.
 
+### 2026-11-25: product, the Study results page shows the bookings screens and each study's task ($0)
+
+At the owner's choice, the dashboard's Study results page (`#/studies`) now lists the two bookings screens as
+"development screens", labelled as development evidence (not an unseen-case result, not an active policy). It also names
+every study's task, read from its declaration and records: 2 on `bookings.move_with_hold/v1`, 16 on
+`orders.upgrade_then_confirm/v1`. A screen shows its declared question and scope, the verified declaration sha256, the
+decision with its reason (worked out from the per-case lowest failed checks), the read-outs (clean trials, H2 and H3
+counts, lowest failed checks, unresolved reports, false beliefs, clean by stratum), a case-by-case table and its money.
+For a screen the reader opens and serves only `DECLARATION.json` and `screen.json`, never `cases.json`, scripts or
+stores; a test proves it with `cases.json` unreadable and every read audited. This completes step 4 of the second task
+plan. Pieces: `faultlab/research/archive.py`, `frontend/src/studies.ts`, `frontend/src/components/StudiesScreen.tsx`,
+two badges in `common.tsx`, styles, and fixtures regenerated from the real archive. Checks: the studies and archive
+tests 29 passed; full offline backend suite 2,665 passed, 1 skipped; frontend 383 passed (an unrelated evidence-screen
+test timed out once on the first run after the reinstall, then passed twice alone and in the full rerun), the build, and
+19 browser tests; checked by hand in the browser, dark and light. `frontend/node_modules` had been a link into a
+deleted scratch folder; it was reinstalled with `npm ci` at the owner's OK. No provider call, no money.
+
 ### 2026-11-15: second task, step 2, bookings trials scored through the worker ($0)
 
 The September bookings agents now run as v2 adapters (`reference-bookings`, `buggy-bookings`). A new referee runs the

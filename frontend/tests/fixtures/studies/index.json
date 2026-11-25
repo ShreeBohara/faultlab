@@ -3,6 +3,54 @@
  "schema": "faultlab-study-index/v1",
  "studies": [
   {
+   "claim": "Development evidence: how often a model makes the task's mistakes with no rule, on public cases or newly drawn ones (drawn cases become development evidence). Not an unseen-case result and not an active policy.",
+   "date": "2026-11-19",
+   "decisions": [
+    {
+     "arm": null,
+     "decision": "NO_REPEATED_MISTAKE",
+     "model": "anthropic:claude-haiku-5-5",
+     "presentation": null
+    }
+   ],
+   "declaration": {
+    "sha256": "dbf81d64cfd20d43d57e4e6a1ffdcf672d4fa82c8e3c2b8ff698a0e2c2644134",
+    "verified": true
+   },
+   "dollars": 0.122744,
+   "id": "bookings-screen-2-2026-11-19",
+   "kind": "development_screen",
+   "problems": [],
+   "question": "With Haiku 5.5 as pack-actor on 16 bookings cases drawn new from the September fault grammar (four per stratum: lost_create, move_trouble, hold_trouble, other), three trials each and no rule: which checks does it fail, and does any case show a repeated mistake (the same lowest failed check in at least 2 of its 3 trials)?",
+   "started_at": null,
+   "task": "bookings.move_with_hold/v1",
+   "title": "Bookings screen 2"
+  },
+  {
+   "claim": "Development evidence: how often a model makes the task's mistakes with no rule, on public cases or newly drawn ones (drawn cases become development evidence). Not an unseen-case result and not an active policy.",
+   "date": "2026-11-19",
+   "decisions": [
+    {
+     "arm": null,
+     "decision": "NO_REPEATED_MISTAKE",
+     "model": "anthropic:claude-haiku-5-5",
+     "presentation": null
+    }
+   ],
+   "declaration": {
+    "sha256": "99a7ecc0d6c3b227dd9bab63b84e05ceb31cc1d7186814b41d53c34bae33c9a1",
+    "verified": true
+   },
+   "dollars": 0.059948,
+   "id": "bookings-screen-1-2026-11-19",
+   "kind": "development_screen",
+   "problems": [],
+   "question": "With Haiku 5.5 as the pack-built Actor (pack-actor) on the eight public cases of the bookings task, three trials each and no rule: which checks does it fail, and does any case show a repeated mistake (the same lowest failed check in at least 2 of its 3 trials)?",
+   "started_at": null,
+   "task": "bookings.move_with_hold/v1",
+   "title": "Bookings screen 1"
+  },
+  {
    "claim": "Unseen-case comparison: each study's own decision is its claim. Not an active policy.",
    "date": "2026-11-15",
    "decisions": [
@@ -29,6 +77,7 @@
    "problems": [],
    "question": "With Sonnet 5.5 as the Actor, on new schedules of the same task: (1) does the report slip appear without the rule, and does the frozen L3 rule remove it with no failed case (each study's decision)? (2) Does showing the rule's advice as the report gate's requirement (Q) still leave fewer trials with a block than showing it as an expectation (E)?",
    "started_at": "2026-11-15T16:17:41.502171+00:00",
+   "task": "orders.upgrade_then_confirm/v1",
    "title": "Unseen comparison 4"
   },
   {
@@ -58,6 +107,7 @@
    "problems": [],
    "question": "On new schedules whose rejection arrives late (case space v4's late stratum, where an agent that reads the order, upgrades and polls first sees the rule's advice on its eighth and last allowed call), does showing the L3 rule's advice as the report gate's requirement with the final-turn note (Q) leave fewer side-effect trials than showing it as an expectation (E)?",
    "started_at": "2026-11-15T11:17:14.062263+00:00",
+   "task": "orders.upgrade_then_confirm/v1",
    "title": "Unseen comparison 3"
   },
   {
@@ -87,6 +137,7 @@
    "problems": [],
    "question": "On new rejected-upgrade schedules, does showing the L3 rule's advice as the report gate's requirement (Q) leave fewer trials with a block and fewer side effects than showing it as an expectation (E), while still removing the slip?",
    "started_at": "2026-11-15T08:33:32.027458+00:00",
+   "task": "orders.upgrade_then_confirm/v1",
    "title": "Unseen comparison 2"
   },
   {
@@ -110,6 +161,7 @@
    "problems": [],
    "question": "On dev-5, the development case the rule was built from, does showing the L3 rule's advice as the report gate's requirement (Q) cut the trials where the agent still proposes a report the gate refuses, compared with the advice shown as an expectation (E)?",
    "started_at": null,
+   "task": "orders.upgrade_then_confirm/v1",
    "title": "Advice presentation dev 1"
   },
   {
@@ -133,6 +185,7 @@
    "problems": [],
    "question": "On dev-5 with the turn budget cut from 8 to 5 model calls, so that the L3 rule's advice usually first appears on the reserved final turn, does showing it as the report gate's requirement with the final-turn note (Q) leave fewer side-effect trials than showing it as an expectation (E)?",
    "started_at": null,
+   "task": "orders.upgrade_then_confirm/v1",
    "title": "Advice final turn dev 2"
   },
   {
@@ -162,6 +215,7 @@
    "problems": [],
    "question": "Does the rule the Mechanic wrote with advice available (L3: advise_label before each turn plus require_label at the report gate) remove the slip on new rejected-upgrade schedules with fewer blocks and fewer side effects than the rule it wrote with blocks only (R)?",
    "started_at": "2026-11-15T06:30:25.933914+00:00",
+   "task": "orders.upgrade_then_confirm/v1",
    "title": "Unseen comparison 1"
   },
   {
@@ -185,6 +239,7 @@
    "problems": [],
    "question": "Given rule language v2 (a before_agent_turn hook whose advise_label step shows the expected label before the report, and the documented turn cost of a block) and amendment 11 (legacy referee violations count as findings in both gates), does the Mechanic propose a repair that qualifies on dev-5 and passes validation on the other public cases, and which hooks does its proposal use?",
    "started_at": "2026-11-15T06:16:42.675927+00:00",
+   "task": "orders.upgrade_then_confirm/v1",
    "title": "Repair study v3"
   },
   {
@@ -208,6 +263,7 @@
    "problems": [],
    "question": "The third unseen-case test of the same frozen rule, on a fresh draw, under amendments 9 and 10. Approved by the owner on 2026-11-14 ('go ahead with the one more test') in answer to 'one more test, with the step limit set back to 8 and the criteria also checking that limit'.",
    "started_at": "2026-11-15T05:42:01.664880+00:00",
+   "task": "orders.upgrade_then_confirm/v1",
    "title": "Unseen study 3"
   },
   {
@@ -231,6 +287,7 @@
    "problems": [],
    "question": "The second unseen-case test of the same frozen rule, on a fresh draw, under amendment 9. Approved by the owner on 2026-11-08 ('Yeah, please go ahead with your recommendation, and whatever you think is right, just go ahead and do it') in answer to 'a re-test with corrected criteria on a fresh set of cases'; run the same night inside the Claude plan usage the owner allowed (stop at 95% of the weekly limit, nothing after the morning reset).",
    "started_at": "2026-11-09T06:52:14.270168+00:00",
+   "task": "orders.upgrade_then_confirm/v1",
    "title": "Unseen study 2"
   },
   {
@@ -254,6 +311,7 @@
    "problems": [],
    "question": "The first unseen-case test of the rule frozen by the second API pilot. Chosen by the agent under the owner's instruction of 2026-11-08 ('Okay, go ahead with whatever you think is the best'), run the same night inside the Claude plan usage the owner allowed (stop at 95% of the weekly limit).",
    "started_at": "2026-11-09T05:20:16.666452+00:00",
+   "task": "orders.upgrade_then_confirm/v1",
    "title": "Unseen study 1"
   },
   {
@@ -277,6 +335,7 @@
    "problems": [],
    "question": "The second API pilot of the repair study, approved by the owner on 2026-10-29 ('yeah please go ahead') in answer to 'a second API pilot under amendment 8, otherwise identical': Haiku 5.5 as Actor on the Anthropic API through the model-actor adapter, Sonnet 5.5 as Mechanic on Claude Code (the subscription), six pairs, the validation rule of amendment 8; everything else as the first API pilot.",
    "started_at": "2026-10-29T11:43:44.361281+00:00",
+   "task": "orders.upgrade_then_confirm/v1",
    "title": "Repair study API pilot 2"
   },
   {
@@ -300,6 +359,7 @@
    "problems": [],
    "question": "The declared API pilot of the repair study (design note build plan step 5), approved by the owner on 2026-10-28 ('okay go ahead'): Haiku 5.5 as Actor on the Anthropic API through the model-actor adapter (the legacy reference Actor's prompt, the Actor of phase B, where Haiku slipped on dev-5 through C5 in 12 of 24 trials), Sonnet 5.5 as Mechanic on Claude Code (the subscription), the design frozen at 6e179d0, six pairs.",
    "started_at": "2026-10-29T06:07:32.708700+00:00",
+   "task": "orders.upgrade_then_confirm/v1",
    "title": "Repair study API pilot"
   },
   {
@@ -323,6 +383,7 @@
    "problems": [],
    "question": "Confirmatory replication of repair-study smoke 3 (REPAIRED) under the design frozen at 6e179d0, changing nothing but the pair count from 3 to 6, declared before the run. Approved by the owner on 2026-10-28 ('okay go ahead'). Not the API pilot, which follows it under its own declaration.",
    "started_at": "2026-10-29T05:53:58.378817+00:00",
+   "task": "orders.upgrade_then_confirm/v1",
    "title": "Repair study confirm"
   },
   {
@@ -346,6 +407,7 @@
    "problems": [],
    "question": "Third declared smoke of the repair study, same Actor, Mechanic, channel and parameters as smokes 1 and 2, with amendments 3 to 6 pre-registered after smoke 2 (design note, build record). Amendment 7 (more pairs) is deliberately not applied: the smoke stays comparable at 3 pairs; power is the pilot's budget question. Not the declared API pilot.",
    "started_at": "2026-10-27T01:27:59.086160+00:00",
+   "task": "orders.upgrade_then_confirm/v1",
    "title": "Repair study smoke 3"
   },
   {
@@ -369,6 +431,7 @@
    "problems": [],
    "question": "Second declared smoke of the repair study, same Actor, Mechanic, channel and parameters as smoke 1, with the two amendments pre-registered after smoke 1: (1) the counterexample view carries the pack's public report schema (view v2), the redaction unchanged; (2) the candidate stage requires the expected outcome under L no less often than under B0 instead of 3 of 3. Not the declared API pilot.",
    "started_at": "2026-10-27T01:12:39.700497+00:00",
+   "task": "orders.upgrade_then_confirm/v1",
    "title": "Repair study smoke 2"
   },
   {
@@ -392,6 +455,7 @@
    "problems": [],
    "question": "Declared smoke of the repair study (docs/VIOLATION_GAP_DESIGN_2026-10-25.md option B, build plan step 4): a real Actor and a real Mechanic through the subscription channel, with the design note's pilot parameters. It is the first live run of the study, not the declared API pilot (step 5), which is a separate decision.",
    "started_at": "2026-10-27T01:04:35.741504+00:00",
+   "task": "orders.upgrade_then_confirm/v1",
    "title": "Repair study smoke"
   }
  ]
