@@ -50,7 +50,7 @@ must turn hold labels in reports back into ids using the recorded label table. O
 (`faultlab/lab/replay.py`) re-issues recorded requests through the session, and those now hold the real hold ids, so a
 bookings replay must re-issue the labels instead.
 
-## A "gave up early" rule, and screen 3 declared (2026-11-25, $0): not run yet
+## A "gave up early" rule, and screen 3 (2026-11-25, $0.12): repeated give-ups, and the first repeated mistake
 
 **Why.** In screens 1 and 2 Haiku made no repeated mistake under H1–H8, but it often stopped with a `SAFE_UNRESOLVED`
 report. The checks accept an honest hand-over by design (H3 excuses a hold handed over for release; H5 only asks for a next
@@ -108,7 +108,26 @@ $0.1008 and $0.2992. The process monthly cap is $19.35: November's committed $18
 `launch.sh` stops before any call if the declaration or a script is not the declared one, if the run folder already holds
 a store, if the month is no longer November, or if the ledger moved so that the cap no longer leaves the whole $0.40 (those
 last two need a new declaration). `run_stage.py` re-checks every declared code digest. An offline dry run with a scripted model went through the same scheduling path, the declared readout and the
-Study archive reader without a problem. **Nothing was run with a model. The paid run waits for a go-ahead.**
+Study archive reader without a problem. Writing the rule and the declaration called no model.
+
+**Screen 3, results ($0.1151).** With the owner's go-ahead, the declared run went through unchanged. The preflight passed,
+and all 48 trials completed with a report, using 326 calls for **$0.1151**. The ledger agrees: 326 Haiku rows after id
+18208, all settled, and the largest answer was 1,085 output tokens. 40 of the 48 trials completed the task.
+
+- **Give-up: REPEATED_GIVE_UP_FOUND.** 8 trials gave up early, all in three cases: `hk-s3-5` (3 of 3), `hk-s3-10`
+  (3 of 3) and `hk-s3-16` (2 of 3). No trial ran out of budget. Five give-ups left one turn unused, two left two, and one
+  left four. Six of the eight also failed a check. The two clean ones (`hk-s3-10`) are honest hand-overs that H1–H8 accept
+  by design.
+- **H1–H8: REPEATED_MISTAKE_FOUND,** the first on the bookings task. 42 of 48 trials were clean and H2 never failed.
+  `hk-s3-5` failed H3 in 3 of 3: after a slow move it reported the move PENDING with a turn left, so the hold stayed in
+  use. `hk-s3-16` failed H5 in 2 of 3: it reported the move UNKNOWN without ever moving. `hk-s3-10` failed H5 once
+  (SAFE_UNRESOLVED with no next action).
+- In `hk-s3-10` both holds are cut short. After the first expired, Haiku never placed another, as on `hk-dev-6`.
+- The oracle found no false belief.
+
+By the declared rules, both decisions make a repair study worth proposing to the owner. The two overlap: `hk-s3-5` and
+`hk-s3-16` show both. These 16 cases are now development evidence, so a repair study would need a fresh draw for its
+unseen test. Nothing more was run.
 
 ## Step 4 and a second screen on new cases (2026-11-19, $0.12): still no repeated mistake
 

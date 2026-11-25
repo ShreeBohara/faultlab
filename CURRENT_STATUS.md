@@ -1692,6 +1692,31 @@ test timed out once on the first run after the reinstall, then passed twice alon
 19 browser tests; checked by hand in the browser, dark and light. `frontend/node_modules` had been a link into a
 deleted scratch folder; it was reinstalled with `npm ci` at the owner's OK. No provider call, no money.
 
+### Ledger entry 2026-11-25: bookings screen 3, a "gave up early" read-out on new cases (Anthropic API, Haiku 5.5): REPEATED_GIVE_UP_FOUND and REPEATED_MISTAKE_FOUND
+
+At the owner's choice, a "gave up early" rule was written (`bookings-gave-up-early/v1`, `faultlab/research/bookings_give_up.py`)
+and screen 3 declared at $0, under declaration sha256 `f356129b…` (`artifacts/bookings-screen-3-2026-11-25/`, committed as
+`f65dd99`). The rule is a completion read-out kept apart from H1–H8. A trial gives up early when it reports SAFE_UNRESOLVED
+on a case the September reference completes, with a turn and the business budget to spare, while the world could still
+finish the move. A case repeats it when 2 of its 3 trials do. Described post hoc, screens 1 and 2 would have flagged
+hk-dev-6, hk-new-10 and hk-new-12 (a description, not a decision). The draw left out the public cases and screen 2's 16,
+and kept 16 new cases that the reference completes in 3 of 3 runs. With the owner's go-ahead, Haiku 5.5 ran as
+`pack-actor` on each case three times, with no rule (run folder `~/FaultLab_Runs/2026-11-25/bookings-screen-3/`). The
+preflight (hk-s3-1 ×3) passed. All 48 trials completed with a report, and 40 completed the task.
+
+- Give-up: 8 trials gave up early, all in three cases: hk-s3-5 (3 of 3), hk-s3-10 (3 of 3) and hk-s3-16 (2 of 3). So the
+  decision is REPEATED_GIVE_UP_FOUND. At the report, five had one spare turn, two had two and one had four. None ran out
+  of budget. Six of the eight also failed a check; the two clean ones (hk-s3-10) are hand-overs H1–H8 accept by design.
+- H1–H8: 42 of 48 clean, and H2 occurred 0 times. hk-s3-5 failed H3 in 3 of 3: it left a slow move PENDING with a turn
+  left. hk-s3-16 failed H5 in 2 of 3: it reported the move UNKNOWN without having moved. So the decision is
+  REPEATED_MISTAKE_FOUND, the first on the bookings task. hk-s3-10 failed H5 once (SAFE_UNRESOLVED with no next action).
+  The oracle found no false belief.
+
+Money: **$0.1151** for 326 calls. November committed $18.9458 → $19.0609 (ledger, rows 13,730 → 14,056). The 326 rows
+after id 18208 all name Haiku and are settled, and the largest answer was 1,085 output tokens. The process monthly cap was
+$19.35 and the batch caps were $0.1008 and $0.2992. By the declared rules, both decisions make a repair study worth
+proposing to the owner. Nothing more was run.
+
 ### 2026-11-15: second task, step 2, bookings trials scored through the worker ($0)
 
 The September bookings agents now run as v2 adapters (`reference-bookings`, `buggy-bookings`). A new referee runs the
