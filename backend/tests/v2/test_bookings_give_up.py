@@ -267,12 +267,16 @@ def test_the_store_is_read_without_writing_and_a_changed_envelope_is_refused(tmp
     trials = Trials(tmp_path)
     trials.run(quitter, "hk-dev-1")
     trials.run(careful, "hk-dev-1")
-    # The database and its write-ahead log; SQLite's shared-memory index (-shm) is refreshed by any reader and holds no records.
-    data = [trials.store_path, tmp_path / "trials.sqlite3-wal"]
-    before = [path.read_bytes() if path.exists() else None for path in data]
+    # The database and its write-ahead log. SQLite's shared-memory index (-shm) is refreshed by any reader and holds no
+    # records, and on Linux a read-only reader of a WAL database creates an empty -wal: no frames, so no records
+    # (GitHub CI, 2026-11-25; the Mac leaves it absent).
+    database, wal = trials.store_path, tmp_path / "trials.sqlite3-wal"
+    before_database, before_wal = database.read_bytes(), (wal.read_bytes() if wal.exists() else None)
     envelopes = gu.read_envelopes(trials.store_path)
     assert [e.attempt.attempt_id for e in envelopes] == ["t1-hk-dev-1", "t2-hk-dev-1"]
-    assert [path.read_bytes() if path.exists() else None for path in data] == before
+    assert database.read_bytes() == before_database
+    after_wal = wal.read_bytes() if wal.exists() else None
+    assert after_wal == before_wal or (before_wal is None and after_wal == b"")
     with TrialStore(trials.store_path) as store:
         assert [e.digest for e in store.envelopes()] == [e.digest for e in envelopes]
     copy = tmp_path / "changed.sqlite3"
