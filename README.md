@@ -6,7 +6,7 @@ FaultLab is a small lab that breaks the tools an AI assistant depends on, on pur
 
 Built in one weekend at CoreWeave Hacks: Agent Loops (San Francisco, September 12 to 13, 2026) by Team Gatekeeper: Shree Bohara and Aryan Bhusari.
 
-[Current status and checklist](CURRENT_STATUS.md) · [Quick start](docs/user-guide.md) · [Slides (PDF)](docs/presentation.pdf) · [Architecture](docs/architecture.md) · [Plain-language guide](docs/demo-guide.md)
+[Source of truth](SOURCE_OF_TRUTH.md) · [Detailed status log](CURRENT_STATUS.md) · [Quick start](docs/user-guide.md) · [Slides (PDF)](docs/presentation.pdf) · [Architecture](docs/architecture.md) · [Plain-language guide](docs/demo-guide.md)
 
 **October 2026: FaultLab is being rebuilt as three products on one engine** (the lab, a public bench,
 and `effectsafe`, a runtime action layer). The new packages live beside the legacy code; see

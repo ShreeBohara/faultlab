@@ -1,6 +1,6 @@
 # FaultLab memory index
 
-> **2026-10-08: the project was handed to a new agent. Read [HANDOFF_2026-10-08.md](../HANDOFF_2026-10-08.md) first** (git layout, state, rules, next steps); it wins where this file conflicts.
+> **2026-11-29: start with [SOURCE_OF_TRUTH.md](../SOURCE_OF_TRUTH.md)**, the single source of truth for every agent. The list below is older context; the previous banner is archived in `memory/history/2026-11-29-before-source-of-truth/memory-README.md`.
 
 1. [CURRENT_STATUS.md](../CURRENT_STATUS.md) — single current status, priorities, evidence and budget.
 2. [AGENTS.md](../AGENTS.md) — repository operating rules.

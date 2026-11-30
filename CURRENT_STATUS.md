@@ -1,6 +1,6 @@
 # FaultLab — current status
 
-Updated **October 9, 2026 (Pacific)** (shared incident evidence milestone). This is the single current status and continuation page.
+Updated **October 9, 2026 (Pacific)** (shared incident evidence milestone). **Since 2026-11-29 the short current picture, phases and plans live in [SOURCE_OF_TRUTH.md](SOURCE_OF_TRUTH.md);** this page is the detailed dated log, evidence index and spend ledger.
 README, AGENTS, CLAUDE and memory entry points refer here. Historical reports describe
 their own frozen experiments; their settings, budgets and next steps are not current instructions.
 

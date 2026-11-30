@@ -1,3 +1,5 @@
+> **Superseded on 2026-11-29 by [SOURCE_OF_TRUTH.md](../SOURCE_OF_TRUTH.md); kept as history.**
+
 # Handoff to the cloud session (2026-10-11, ~17:20 UTC)
 
 The owner's local plan limit was about to end, so the working Claude session moved to a Claude Code

@@ -1,3 +1,5 @@
+> **Superseded on 2026-11-29 by [SOURCE_OF_TRUTH.md](SOURCE_OF_TRUTH.md); kept as history.**
+
 You are taking over FaultLab end to end as the project lead. You decide what to do next. I am the owner (Shree).
 
 **Repo:** `/Users/shree/Desktop/Coreweave_AGI_Hackthon/faultlab`.
