@@ -24,7 +24,7 @@ The October 2026 plan grows this into three products on one engine:
 The new code (`faultlab/`, `effectsafe/`) grows beside the legacy app (`backend/app`), which keeps every historical store
 readable.
 
-## 2. Snapshot (2026-11-29)
+## 2. Snapshot (2026-12-19)
 
 - **Works today:**
   - The v2 lab, with two task packs on one world kernel: orders (checks C1–C8) and bookings (checks H1–H8).
@@ -34,8 +34,9 @@ readable.
   - A dashboard with a read-only Study results page.
 - **Tests:** about 2,665 offline backend tests (about 22 minutes), 383 frontend unit tests, the production build, and 19
   browser tests. The 203 tests of the September bookings task run separately and are not in CI.
-- **CI:** GitHub "Offline checks" is **red on `main` (commit 4f7aa54)**, because one new test was too strict on Linux. The fix
-  (`a8d473a`) and the repair plan (`a035ad8`) are committed locally and **wait for the owner's OK to push**.
+- **CI:** GitHub "Offline checks" was red on `main` from 2026-11-25, because one new test was too strict on Linux. The
+  fix was pushed on 2026-12-19 with the owner's OK, together with the repair plan and this page. Check that the latest
+  run is green.
 - **Latest results:**
   - Bookings screen 3 (Haiku 5.5, 16 newly drawn cases, $0.12) found the first *repeated* mistakes on bookings: hk-s3-5
     failed H3 in 3 of 3 trials, and hk-s3-16 failed H5 in 2 of 3. It also found repeated give-ups on three cases.
@@ -63,7 +64,7 @@ packs, adapters and Bench v1; effectsafe 0.1; and the research track. Stages 5�
 
 ## 4. Short-term plan (next steps, in order)
 
-1. **Push the pending commits** (owner OK), then check GitHub's checks once. *Done when:* CI is green on `main`.
+1. **Confirm GitHub's checks are green** after the 2026-12-19 push. If not, fix that first.
 2. **Audit and modernize the UI**, the owner's priority (§6). *Done when:* an audit with measured numbers and an accepted
    design direction exist; the rebuild then goes screen by screen.
 3. **Bookings repair study 1, step A.** The plan was accepted on 2026-11-25:
@@ -212,11 +213,11 @@ Steps 2 and 3 can interleave. The agent doing the work decides, and says why.
 
 ## 10. Open decisions for the owner
 
-- Push the pending commits.
 - Confirm the UI audit as the next big step, or reorder §4.
 - Choose when to start bookings repair study 1 (accepted; the plan suggested after the 2026-11-30 usage reset).
 
 ## Change log (newest first)
 
+- 2026-12-19: the three pending commits were pushed with the owner's OK; nothing else changed between 11-29 and 12-19.
 - 2026-11-29: page created by Claude (Opus 5.5) to hand the project to any agent. It consolidates the old entry points (their
   text is archived in `memory/history/2026-11-29-before-source-of-truth/`) and adds the UI priority.
