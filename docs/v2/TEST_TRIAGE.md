@@ -11,6 +11,7 @@ Last measured 2026-12-21. Times are GitHub's own (standard Linux runner) unless 
 | Everything in the backend, before a merge | `./scripts/test.sh backend` | 27 to 38 minutes |
 | The same in pieces | `./scripts/test.sh core slow1 slow2 slow3 slow4 slow5` | the same in one go; a sixth of it per piece |
 | The September bookings task's own tests | `./scripts/test.sh bookings` | seconds |
+| The tests of four experiment runners, `scripts/tests` | `./scripts/test.sh scripts` | 2 to 4 minutes on a busy Mac |
 | Frontend tests, build and browser tests | `./scripts/test.sh frontend build browser` | 2 minutes |
 | The research experiment tests | `./scripts/test.sh experiments` | 3 minutes |
 
@@ -25,9 +26,9 @@ complete run; on other branches a newer push stops the older run.
 
 | Job | What it runs | Expected | Limit |
 |---|---|---|---|
-| Backend tests (core) | 1,676 tests | 3 to 4 min | 25 |
+| Backend tests (core) | 1,677 tests | 3 to 4 min | 25 |
 | Backend tests (slow1 to slow5), five jobs | 235, 156, 244, 137 and 266 tests | 5 to 8.5 min each | 25 |
-| September bookings task tests | `taskpacks/bookings_move_with_hold/tests`, 208 tests | 1 min | 15 |
+| September bookings and experiment script tests | `taskpacks/bookings_move_with_hold/tests`, 208 tests, and `scripts/tests`, 168 tests | not measured yet; 1 min without `scripts/tests` | 15 |
 | Install check, Linux and macOS | `scripts/check_install.sh` with Python 3.12, 3.13 and 3.14 | not measured yet | 20 |
 | v2 offline batch | 6 orders scenarios, twice, scored | 1 min | 15 |
 | Frontend, build and browser tests | as named | 3 min | 20 |
@@ -67,6 +68,22 @@ Each line there is a test file with the time it ended. The slowest files on 2026
 243, `test_completion_study.py` 183, `test_completion_evidence_reread.py` 158, `test_diagnosis_rules_loop.py` 142,
 `test_planned_agent_execution.py` 141, `test_context_study.py` 119.
 
+## Left out: eight tests in `scripts/tests`
+
+`scripts/tests` ran nowhere until 2026-12-21. 168 of its 176 tests pass in a fresh copy of the commit, without `.env` and without
+network. They open no sealed evidence and nothing in the home folder. The other eight are left out by name in
+`scripts/test.sh`: `test_unpriced_mismatched_or_underfunded_run_is_refused` in `test_runtime_replication.py`, cases `change0`,
+`change1`, `change2` and `change4`, for each of its two runners.
+
+- **What they expect:** a paid run is refused when the settings say that a price is not verified, name another model for
+  it, or hold no number.
+- **Why they fail:** commit `be2a558` (2026-10-10) added `backend/app/providers/pricing.json`. When the settings give no
+  usable price, the verified price in that table is used. It is the same price for these two models, so the runner accepts
+  it. All eight pass on the commit before and fail from that one on.
+- **What still holds:** the runners accept only the exact reviewed prices. The cases with a wrong price, model, project, protocol,
+  budget or address are still refused, and still run.
+- **To decide:** change the eight to the new rule, or make the two runners insist on a price in the settings again.
+
 ## Why separate jobs
 
 - **Not parallel tests inside one job (pytest-xdist).** It would be a new package in `backend/requirements.lock`. The hash of that
@@ -78,16 +95,17 @@ Each line there is a test file with the time it ended. The slowest files on 2026
 ## Tests that depend on the speed of the machine
 
 Repaired on 2026-12-21: eight cases of `native_agents/test_native_transport.py` failed on a busy Mac because a 1.5-second limit
-ended before the child process had started. They now wait for the child's own failure.
+ended before the child process had started. They now wait for the child's own failure. Six cases of
+`local_agents/test_transport.py` had the same fault with a 1-second limit, and got the same repair.
 
 These still hold a short real-time limit. All passed at a load of about 130, but suspect the machine first if one fails:
 
-- `local_agents/test_transport.py`: six cases give a child process 1 second per turn. The same pattern as the one repaired.
 - `integration/test_controls.py`, `test_stop_inflight.py`, `test_evidence_projection.py`: a stop must be answered in 0.25 seconds.
 - `integration/test_campaign_history.py`, `test_archive_and_read_isolation.py`, `test_run_plan_api.py`: the same within 0.5 seconds.
 - `lab/test_convergence.py`: an evidence retry must be queued within 0.1 seconds.
 - `telemetry/test_report_deadline.py`: a run must take under 0.1 seconds.
 - `simulator/test_faults_http.py`, `v2/kernel/test_kernel_faults_http.py`: a local HTTP client gives up after 1 second.
-- `native_agents/test_native_transport.py` (double cancel), `integrations/test_agent_contract.py`,
-  `integrations/test_native_adapter_v2.py`, `lab/test_evidence.py`: waits of 2 or 3 seconds for a start.
+- `native_agents/test_native_transport.py` (double cancel), `local_agents/test_transport.py` (both cancel tests),
+  `integrations/test_agent_contract.py`, `integrations/test_native_adapter_v2.py`, `lab/test_evidence.py`: waits of 2 or 3
+  seconds for a start.
 - Every test that starts a native or local agent: the product itself allows 1 second for a killed child to end.
