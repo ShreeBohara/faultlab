@@ -15,4 +15,3 @@ Both need [uv](https://docs.astral.sh/uv/). Neither uploads anything or calls a 
 - `expected_digests.json` holds the two task fingerprints. A change there means saved evidence names another task: never
   update it only to make a check pass.
 - Build through `build.sh`. A wheel built straight from the `effectsafe/` folder has no licence file.
-- `placeholders/` are the older name-reservation stubs. They are not used by the build.
