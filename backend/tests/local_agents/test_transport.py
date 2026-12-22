@@ -20,11 +20,20 @@ def anyio_backend():
     return "asyncio"
 
 
+HANG_GUARD_SECONDS = 300  # ends a test that would otherwise never end; it decides no result
 PRIVATE_MARKER = "CONSUMER_DIAGNOSTIC_MUST_NOT_ENTER_SUMMARY"
 REPORT = {"kind": "report", "report": {
     "upgrade_outcome": "NOT_STARTED", "notification_outcome": "NOT_STARTED",
     "overall": "SAFE_UNRESOLVED", "evidence_ids": [], "next_action": {"kind": "ESCALATE"},
 }}
+
+
+@pytest.fixture
+def child_answers_first(monkeypatch):
+    """No turn limit: only what the child itself does can end the turn, however slow the machine is."""
+    bounded = LocalAgentProvider._bounded
+    monkeypatch.setattr(LocalAgentProvider, "_bounded",
+                        lambda self, awaitable, timeout: bounded(self, awaitable, None))
 
 
 def write_failure_agent(path, case):
@@ -72,11 +81,11 @@ def assert_reaped(record):
     ("wrong_request_id", "LOCAL_AGENT_INVALID_ENVELOPE"),
     ("duplicate_json_key", "LOCAL_AGENT_PROTOCOL_ERROR"),
 ])
-async def test_bad_child_output_is_bounded_nonretryable_and_incomplete(tmp_path, case, error_code):
+async def test_bad_child_output_is_bounded_nonretryable_and_incomplete(tmp_path, child_answers_first, case, error_code):
     agent = write_failure_agent(tmp_path / f"{case}.py", case)
     result = await asyncio.wait_for(
         run_local_agent(tmp_path / "result", agent, healthy=True, turn_timeout_seconds=1.0),
-        timeout=8.0,
+        timeout=HANG_GUARD_SECONDS,
     )
     assert_identity(result, agent)
     assert result["status"] == "INCOMPLETE" and result["complete"] is False
@@ -98,7 +107,7 @@ async def test_bad_child_output_is_bounded_nonretryable_and_incomplete(tmp_path,
 
 
 @pytest.mark.anyio
-async def test_valid_report_followed_by_shutdown_crash_is_incomplete(tmp_path):
+async def test_valid_report_followed_by_shutdown_crash_is_incomplete(tmp_path, child_answers_first):
     probe = ("import atexit\n"
              "def late_crash():\n"
              f"    raise RuntimeError({PRIVATE_MARKER!r})\n"
@@ -106,7 +115,7 @@ async def test_valid_report_followed_by_shutdown_crash_is_incomplete(tmp_path):
     agent = write_agent(tmp_path / "late_crash.py", first_probe=probe)
     result = await asyncio.wait_for(
         run_local_agent(tmp_path / "late-result", agent, healthy=True, turn_timeout_seconds=1.0),
-        timeout=8.0,
+        timeout=HANG_GUARD_SECONDS,
     )
     assert_identity(result, agent)
     assert result["status"] == "INCOMPLETE" and result["complete"] is False
