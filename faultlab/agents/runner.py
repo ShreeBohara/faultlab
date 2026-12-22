@@ -11,7 +11,8 @@ import asyncio
 import threading
 from typing import Callable
 
-PATIENCE_SECONDS = 5.0          # how long a trial waits for the one before it to stop, at most a third of its own time
+PATIENCE_SECONDS = 0.5          # how long a trial waits for the one before it to stop; the wait counts as its own time
+CLOSING_SECONDS = 5.0           # how long a runner that ends waits for the tasks it stops
 STUCK = "the previous trial of this agent was still running"
 STOPPED = "the previous trial stopped the agent's event loop"
 OVERLAP = "another trial of this agent was running at the same time"
@@ -96,7 +97,7 @@ class Runner:
             for task in left:
                 task.cancel()
             if left:
-                self.loop.run_until_complete(asyncio.wait(left, timeout=PATIENCE_SECONDS))
+                self.loop.run_until_complete(asyncio.wait(left, timeout=CLOSING_SECONDS))
             self.loop.run_until_complete(self.loop.shutdown_asyncgens())
         except BaseException:
             pass

@@ -57,7 +57,7 @@ class FunctionAgent(BaseAdapter):
         run = _Run(self.function, Task(brief, session.intent, limits, bridge), bridge)
         job = Job(run.work)
         try:
-            replaced = await self._runners.start(job, min(PATIENCE_SECONDS, (session.caps.wall_seconds or 60) / 3))
+            replaced = await self._runners.start(job, min(PATIENCE_SECONDS, (session.caps.wall_seconds or 60) / 10))
             if replaced is not None:
                 session.runner_replaced(replaced)
             report, problem = await bridge.ended

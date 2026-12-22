@@ -183,6 +183,23 @@ def test_a_stuck_trial_costs_the_next_one_its_runner_and_the_record_says_so(tria
     assert not events(first, "runner_replaced") and not events(third, "runner_replaced")
 
 
+def test_waiting_for_a_stuck_trial_does_not_use_up_the_next_ones_time(trials):
+    release, calls = threading.Event(), []
+
+    def agent(task):
+        calls.append(1)
+        if len(calls) == 1:
+            release.wait(120)
+        else:
+            time.sleep(7)
+        return REPORT
+    try:
+        first, second = trials(agent, 2, wall=[1, 10])
+    finally:
+        release.set()
+    assert first.attempt.terminal_reason == "WALL_CAP_REACHED" and healthy(second)
+
+
 def test_an_async_agent_that_can_be_stopped_keeps_its_loop(trials):
     loops = []
 
