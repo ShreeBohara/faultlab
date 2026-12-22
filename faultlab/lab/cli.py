@@ -4,6 +4,10 @@ Offline only: the adapters in the registry today need no provider. Every trial i
 scheduler admits under the batch caps, a world on the kernel in this process, and an envelope in
 the trial store. The referee is chosen explicitly (``--referee legacy`` runs the orders pack's
 fixed checks through the bridge; ``none`` leaves the task outcome pending).
+
+Exit codes: 0 when every planned trial ran and was sealed, whatever its outcome (read ``trials``); 2 when the request
+was refused before anything ran; 3 when the batch stopped before every planned trial ran (``stopped`` and ``not_run``
+in the output say why and which).
 """
 
 from __future__ import annotations
@@ -17,12 +21,14 @@ import sys
 from faultlab.adapters import AdapterError, load_adapter
 from faultlab.core import Caps
 from faultlab.evidence import EnvSpec, RepetitionPolicy
-from faultlab.lab.scheduler import run_batch, schedule
+from faultlab.lab.scheduler import AdmissionRefused, batch_dollars, not_run, run_batch, schedule
 from faultlab.lab.store import TrialStore
 from faultlab.lab.worker import TrialWorker
 from faultlab.packs import PackError, load_pack
 
 PROTOCOL_VERSION = "faultlab/v2"
+EXIT_REFUSED = 2                      # also argparse's own code for bad arguments
+EXIT_INCOMPLETE = 3
 
 
 def build_referee(name: str, pack_id: str):
@@ -124,25 +130,36 @@ def main(argv=None) -> int:
                            caps=caps).model_copy(update={"repetition": RepetitionPolicy(k=args.k)}) for scenario_id in scenario_ids]
     except (PackError, AdapterError, ValueError, ImportError) as error:
         print(str(error), file=sys.stderr)
-        return 2
+        return EXIT_REFUSED
     with TrialStore(args.store) as store:
         # The scheduler admits a trial only while measured plus reserved plus the trial's bound fits the batch cap, so a
         # multi-trial batch needs a cap of at least the bound times the trials (2026-10-25: one bound for both ran one trial).
-        batch_dollars = args.batch_dollars if args.batch_dollars is not None else args.dollars * len(plans) * args.k
-        batch = schedule(store, plans, name=args.name or f"{pack.pack_id} x {adapter.adapter_id}", caps=Caps(dollars=batch_dollars))
+        cap = args.batch_dollars if args.batch_dollars is not None else batch_dollars(args.dollars, len(plans) * args.k)
+        batch = schedule(store, plans, name=args.name or f"{pack.pack_id} x {adapter.adapter_id}", caps=Caps(dollars=cap))
         worker = TrialWorker(store=store, referee=referee, database_dir=args.worlds)
-        envelopes = asyncio.run(run_batch(store, batch.batch_id, worker, adapter))
+        stopped = None
+        try:
+            asyncio.run(run_batch(store, batch.batch_id, worker, adapter))
+        except AdmissionRefused as refusal:
+            stopped = {"reason": refusal.reason, "detail": refusal.detail}
+        envelopes = store.envelopes(batch_id=batch.batch_id)          # what was sealed, however the batch ended
+        missing = not_run(store, batch.batch_id, stopped["reason"] if stopped else "NOT_SEALED")
         summary = store.summary(batch_id=batch.batch_id)
         if args.bundle and envelopes:
             manifest = store.export_bundle(args.bundle, name=batch.name, batch_id=batch.batch_id)
             summary["bundle"] = {"path": args.bundle, "bundle_id": manifest.bundle_id, "manifest_digest": manifest.manifest_digest}
     summary["batch_id"] = batch.batch_id
+    summary["planned"], summary["not_run"], summary["stopped"] = len(envelopes) + len(missing), missing, stopped
     summary["trials"] = [{"attempt_id": e.attempt.attempt_id, "scenario_id": e.plan.scenario_id, "execution": e.outcome.execution,
                           "task": e.outcome.task, "reason": e.attempt.terminal_reason,
                           "violations": [f.property_id for f in e.outcome.findings if f.result == "VIOLATION"],
                           "claims": e.outcome.claims.mismatches, "faults_triggered": e.outcome.exposure.all_required_triggered}
                          for e in envelopes]
     print(json.dumps(summary, indent=2, sort_keys=True))
+    if missing:
+        why = f"{stopped['reason']}: {stopped['detail']}" if stopped else "NOT_SEALED"
+        print(f"Batch incomplete: {len(envelopes)} of {summary['planned']} trials ran, {len(missing)} did not ({why})", file=sys.stderr)
+        return EXIT_INCOMPLETE
     return 0
 
 

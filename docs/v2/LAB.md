@@ -24,7 +24,9 @@ default (every scenario once before any scenario twice) or plan-major, and recor
 its caps. `Scheduler.next` claims the next attempt only if measured plus reserved plus the attempt's
 own bound stays inside the batch caps; otherwise it raises `AdmissionRefused` and claims nothing. A
 plan without a dollar bound cannot enter a dollar-capped batch. `run_batch` drives one worker
-through a batch.
+through a batch. A refusal is never quiet: `run_batch` raises `AdmissionRefused` (`reason`, and `detail`
+with the numbers), the envelopes sealed before it are in the store, and `not_run` lists the planned
+trials without one. `batch_dollars(bound, trials)` is the cap that admits every trial at its full bound.
 
 ## The worker (`faultlab/lab/worker.py`)
 
@@ -105,6 +107,21 @@ delivery events, oracle `BELIEFS_TRUE`); an agent that claims success after only
 `VIOLATION` on the checks and a false belief on the oracle; the bridge refuses another pack, a
 missing snapshot and a plan that pins a different checker.
 
+## The run command
+
+`python -m faultlab run` (options in `ADAPTERS.md`) prints one JSON summary. Besides `trials` (the ones that
+ran) it always has `planned` (how many were scheduled), `not_run` (attempt id, scenario, lifecycle and
+reason of each trial without a sealed envelope) and `stopped` (`reason` and `detail`, or null).
+
+| Exit code | Meaning |
+|---|---|
+| 0 | every planned trial ran and was sealed. Trial outcomes do not change the code: read `trials` |
+| 2 | the request was refused (bad argument, unknown pack or adapter); nothing ran |
+| 3 | the batch stopped before every planned trial ran; one line on stderr says how many and why |
+
+Evidence: `backend/tests/v2/test_run_command.py`.
+
+## Other commands
+
 `python -m faultlab store <trials.sqlite3> [--batch <id>]` prints a store's summary;
-`python -m faultlab run` (see `ADAPTERS.md`) schedules and runs a batch for a registered adapter;
 `python -m faultlab replay <bundle or store> --attempt <id> --store <out> [--scenario <id>] [--cut-at n]` re-runs a recorded trial into a fresh world (`EVIDENCE.md`).
