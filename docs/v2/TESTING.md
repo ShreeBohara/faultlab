@@ -39,6 +39,8 @@ batch incomplete: 1 of 3 planned trials ran, 2 did not (BATCH_DOLLAR_CAP: $0.4 s
 the next trial's bound $0.4 exceeds the batch cap of $0.5); not run: dev-2, dev-5
 ```
 
+Ctrl-C ends the test run itself: pytest stops, and nothing is reported as clean.
+
 `RunResult.planned`, `not_run` (attempt, scenario, lifecycle, reason) and `stopped` carry the same facts.
 
 ## An agent that gives up

@@ -138,7 +138,8 @@ async def run_batch(store: TrialStore, batch_id: str, worker, adapter) -> list:
     """Drive one worker through a batch until it is empty; returns the envelopes.
 
     A cap that stops the batch raises ``AdmissionRefused``. The envelopes sealed before it are in the store, and
-    ``not_run`` lists the trials that never ran.
+    ``not_run`` lists the trials that never ran. The same holds when the task is asked to stop (Ctrl-C): the worker
+    seals the current trial and raises, and the attempts not yet claimed stay READY.
     """
     scheduler = Scheduler(store, batch_id, worker_id=worker.worker_id)
     envelopes = []

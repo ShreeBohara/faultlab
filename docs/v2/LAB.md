@@ -46,8 +46,23 @@ trials without one. `batch_dollars(bound, trials)` is the cap that admits every 
    execution identity (pack digest, kernel tree digest, adapter digest, configuration digest).
 
 How a run ended is recorded on the attempt: a cap reached, the wall cap, a protocol error (an
-undeclared tool), an unsafe resend the journal refused, a cancelled task (`STOPPED`), an adapter
-exception (`INFRA_ERROR`). Each leaves a sealed envelope.
+undeclared tool), an unsafe resend the journal refused, a request to stop (`STOPPED`, reason
+`TASK_CANCELLED`), an adapter exception (`INFRA_ERROR`). Each leaves a sealed envelope.
+
+A request to stop is Ctrl-C under `asyncio.run`, or `Task.cancel`. The worker seals the current trial and
+then raises `asyncio.CancelledError`, so every loop over `worker.run` ends: `run_batch`, the repair and
+unseen studies, the bookings draw. It asks the task whether a stop was requested instead of waiting for
+the exception, which settles the cases an adapter could blur:
+
+- an adapter that never awaits, or that swallows the cancellation, still ends the batch;
+- a stop that arrives while a trial is being claimed seals that trial before the agent acts;
+- a stop that arrives after the agent has finished keeps the trial's real result, and still ends the batch;
+- a `CancelledError` from a task the adapter itself cancelled is the adapter's failure
+  (`INFRA_ERROR`, `ADAPTER_ERROR:CancelledError`), and the batch goes on;
+- the wall cap is not a stop: the trial ends as `WALL_CAP_REACHED`, and the batch goes on.
+
+An adapter blocked in a call that never returns to the event loop stops when that call ends. A second Ctrl-C
+does not wait: it can leave the current attempt open without an envelope, for `recover` to close.
 
 Scoring is separate. A `Referee` (`score(envelope, context) -> Verdict(task, findings)`) reads the
 sealed draft plus a `ScoringContext` (the trial's intent, what the agent was shown, the world's
@@ -117,9 +132,14 @@ reason of each trial without a sealed envelope) and `stopped` (`reason` and `det
 |---|---|
 | 0 | every planned trial ran and was sealed. Trial outcomes do not change the code: read `trials` |
 | 2 | the request was refused (bad argument, unknown pack or adapter); nothing ran |
-| 3 | the batch stopped before every planned trial ran; one line on stderr says how many and why |
+| 3 | a cap stopped the batch before every planned trial ran; one line on stderr says how many and why |
+| 130 | Ctrl-C: the current trial is sealed as `STOPPED`, no other starts, and one line on stderr says how many ran and how many are left |
 
-Evidence: `backend/tests/v2/test_run_command.py`.
+After Ctrl-C everything sealed before it is valid, the summary (and the bundle, if asked for) covers it, and the trials
+left stay `READY` in the store. There is no resume command yet.
+
+Evidence: `backend/tests/v2/test_run_command.py`; `backend/tests/v2/test_interrupt.py` (a real SIGINT to
+the command in its own process, and each case above).
 
 ## Other commands
 

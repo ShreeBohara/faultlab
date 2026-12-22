@@ -7,7 +7,7 @@ fixed checks through the bridge; ``none`` leaves the task outcome pending).
 
 Exit codes: 0 when every planned trial ran and was sealed, whatever its outcome (read ``trials``); 2 when the request
 was refused before anything ran; 3 when the batch stopped before every planned trial ran (``stopped`` and ``not_run``
-in the output say why and which).
+in the output say why and which); 130 after Ctrl-C, which seals the current trial as STOPPED and starts no other.
 """
 
 from __future__ import annotations
@@ -27,8 +27,10 @@ from faultlab.lab.worker import TrialWorker
 from faultlab.packs import PackError, load_pack
 
 PROTOCOL_VERSION = "faultlab/v2"
+INTERRUPTED = "INTERRUPTED"
 EXIT_REFUSED = 2                      # also argparse's own code for bad arguments
 EXIT_INCOMPLETE = 3
+EXIT_INTERRUPTED = 130                # the shell's code for a command ended by SIGINT
 
 
 def build_referee(name: str, pack_id: str):
@@ -142,6 +144,8 @@ def main(argv=None) -> int:
             asyncio.run(run_batch(store, batch.batch_id, worker, adapter))
         except AdmissionRefused as refusal:
             stopped = {"reason": refusal.reason, "detail": refusal.detail}
+        except KeyboardInterrupt:                                     # raised once the worker has sealed the current trial
+            stopped = {"reason": INTERRUPTED, "detail": "Ctrl-C; the trials left are still READY in the store"}
         envelopes = store.envelopes(batch_id=batch.batch_id)          # what was sealed, however the batch ended
         missing = not_run(store, batch.batch_id, stopped["reason"] if stopped else "NOT_SEALED")
         summary = store.summary(batch_id=batch.batch_id)
@@ -156,6 +160,9 @@ def main(argv=None) -> int:
                           "claims": e.outcome.claims.mismatches, "faults_triggered": e.outcome.exposure.all_required_triggered}
                          for e in envelopes]
     print(json.dumps(summary, indent=2, sort_keys=True))
+    if stopped and stopped["reason"] == INTERRUPTED:
+        print(f"Interrupted: {len(envelopes)} of {summary['planned']} trials ran, {len(missing)} left", file=sys.stderr)
+        return EXIT_INTERRUPTED
     if missing:
         why = f"{stopped['reason']}: {stopped['detail']}" if stopped else "NOT_SEALED"
         print(f"Batch incomplete: {len(envelopes)} of {summary['planned']} trials ran, {len(missing)} did not ({why})", file=sys.stderr)
