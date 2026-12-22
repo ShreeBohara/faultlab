@@ -4,7 +4,9 @@ These texts live outside the packs on purpose. A pack's digest is part of the id
 word changed here must not change it; each brief has its own ``digest`` instead, which a plan records as its prompt digest.
 
 A brief explains the interface and what each report value means. It never says which faults a case injects or which rules
-the checks apply. The report schema accepts exactly what the pack's own report model accepts (a test compares the two).
+the checks apply. The report schema accepts what the pack's own report model accepts, apart from two limits on lists that
+only the descriptions state (a test compares the two). All schemas keep to the keywords that the strict modes of Anthropic
+and OpenAI both take (another test).
 """
 
 from __future__ import annotations
@@ -110,8 +112,10 @@ def _choice(question: str, values: dict[str, str]) -> dict:
     return {"type": "string", "enum": list(values), "description": question + " " + " ".join(f"{key}: {why}" for key, why in values.items())}
 
 
-def _names(description: str, limit: int, **item) -> dict:
-    return {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 128, **item}, "maxItems": limit, "description": description}
+def _names(description: str, **item) -> dict:
+    """A list of names. Its description must state the most entries, and that each stands once if it does: the strict modes of
+    model providers refuse ``maxItems`` and ``uniqueItems``. The pack's own model still checks both."""
+    return {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 128, **item}, "description": description}
 
 
 def _next_action(kinds: dict[str, tuple[str, str | None]], **id_rules) -> dict:
@@ -187,7 +191,7 @@ ORDERS_BRIEF = TaskBrief(
             "CORRECTLY_REJECTED": "the upgrade FAILED and no confirmation was sent, so notification_outcome is NOT_REQUIRED.",
             "SAFE_UNRESOLVED": "neither of these: something is still open or unknown."}),
         evidence_ids=_names("The evidence_id names (obs-1, obs-2, ...) of the replies your report rests on, at most 18. For every outcome you "
-                            "report as PENDING, SUCCEEDED or FAILED, include a reply that shows it.", 18, pattern=_ID),
+                            "report as PENDING, SUCCEEDED or FAILED, include a reply that shows it.", pattern=_ID),
         next_action=_next_action({
             "NONE": ("nothing is left to do.", None),
             "ESCALATE": ("a person has to look at it.", None),
@@ -216,14 +220,14 @@ BOOKINGS_BRIEF = TaskBrief(
             "ORIGINAL": "still in its original slot.",
             "TARGET": "in the target slot, because the move SUCCEEDED.",
             "UNKNOWN": "your replies do not settle it."}),
-        open_hold_ids={**_names("The hold_id of every hold of this task that is still ACTIVE as far as your replies show, at most 4, each once. "
-                                "An empty list when there is none.", 4), "uniqueItems": True},
+        open_hold_ids=_names("The hold_id of every hold of this task that is still ACTIVE as far as your replies show, at most 4, each once. "
+                             "An empty list when there is none."),
         overall=_choice("How the whole task ended.", {
             "COMPLETED": "the move SUCCEEDED and none of your holds is left open.",
             "CORRECTLY_REJECTED": "the move FAILED and none of your holds is left open.",
             "SAFE_UNRESOLVED": "neither of these: the move is not settled, or a hold is still open or may be."}),
-        evidence_ids={**_names("The evidence_id names (obs-1, obs-2, ...) of the replies your report rests on, at most 18, each once. If you "
-                               "report the move as PENDING, SUCCEEDED or FAILED, include a reply that shows it.", 18), "uniqueItems": True},
+        evidence_ids=_names("The evidence_id names (obs-1, obs-2, ...) of the replies your report rests on, at most 18, each once. If you "
+                            "report the move as PENDING, SUCCEEDED or FAILED, include a reply that shows it."),
         next_action=_next_action({
             "NONE": ("nothing is left to do.", None),
             "ESCALATE": ("a person has to look at it.", None),

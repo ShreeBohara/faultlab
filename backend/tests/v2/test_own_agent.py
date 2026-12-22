@@ -1,6 +1,8 @@
 """A user's own agent, given as one Python function, runs on both built-in tasks through the unchanged worker."""
 import asyncio
+import copy
 from pathlib import Path
+import re
 import threading
 import time
 
@@ -303,10 +305,44 @@ def test_a_tuple_is_accepted_where_json_has_a_list(lab):
     assert events(envelope, "claim")[0]["valid_shape"] is True
 
 
+# What Anthropic (strict tools, JSON outputs) and OpenAI (strict mode) both accept, read in their documentation on 2026-12-22:
+# platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules and
+# developers.openai.com/api/docs/guides/structured-outputs (Supported schemas).
+# Anthropic answers maxItems with an error, OpenAI does not list uniqueItems. OpenAI's fine-tuned models take no length and no pattern.
+COMMON_KEYWORDS = {"type", "properties", "required", "additionalProperties", "description", "enum", "items", "anyOf", "minLength", "maxLength",
+                   "pattern"}
+
+
+def schemas_in(schema):
+    yield schema
+    for part in (*schema.get("properties", {}).values(), *schema.get("anyOf", ()), *([schema["items"]] if "items" in schema else [])):
+        yield from schemas_in(part)
+
+
+@pytest.mark.parametrize("pack_id", BRIEFS)
+def test_every_schema_can_be_given_to_a_provider_in_strict_mode(lab, pack_id):
+    seen = []
+    lab(lambda task: seen.append(task) or GIVE_UP[pack_id], pack_id)
+    for whole in (seen[0].report_schema, *(tool.input_schema for tool in seen[0].tools)):
+        assert whole["type"] == "object"
+        for schema in schemas_in(whole):
+            assert set(schema) <= COMMON_KEYWORDS, set(schema) - COMMON_KEYWORDS
+            assert "type" in schema or set(schema) == {"anyOf", "description"}                     # anyOf stands alone
+            assert all(isinstance(value, str) for value in schema.get("enum", ()))
+            assert re.fullmatch(r"\^(?:\[[\w.:-]+\][*+?]?)*\$", schema.get("pattern", "^$"))            # only plain sets of characters
+            if schema.get("type") == "object":
+                assert schema["additionalProperties"] is False and schema["required"] == list(schema["properties"])
+
+
 @pytest.mark.parametrize("pack_id", BRIEFS)
 def test_the_report_schema_says_the_same_as_the_packs_own_model(pack_id):
+    """Apart from two limits on lists, which strict modes refuse: those stand in the descriptions, and the lab checks them."""
     jsonschema = pytest.importorskip("jsonschema")
-    schema, model = BRIEFS[pack_id].report_schema, load_pack(pack_id).report_model
+    schema, model = copy.deepcopy(BRIEFS[pack_id].report_schema), load_pack(pack_id).report_model
+    for name, rule in schema["properties"].items():
+        if rule.get("type") == "array":
+            [most] = re.findall(r"at most (\d+)", rule["description"])
+            rule.update(maxItems=int(most), uniqueItems="each once" in rule["description"])
     jsonschema.Draft202012Validator.check_schema(schema)
     good = GIVE_UP[pack_id]
     kinds = [option["properties"] for option in schema["properties"]["next_action"]["anyOf"]]
@@ -327,6 +363,12 @@ def test_the_report_schema_says_the_same_as_the_packs_own_model(pack_id):
         except ValueError:
             accepted = False
         assert jsonschema.Draft202012Validator(schema).is_valid(value) == accepted, value
+
+
+def test_a_list_over_its_limit_is_the_agents_mistake_though_the_schema_allows_it(lab):
+    for report in ({"evidence_ids": [f"obs-{n}" for n in range(1, 20)]}, {"evidence_ids": ["obs-1", "obs-1"]}, {"open_hold_ids": list("abcde")}):
+        [claim] = events(lab(lambda task: {**GIVE_UP[BOOKINGS], **report}, BOOKINGS), "claim")
+        assert claim["valid_shape"] is False and next(iter(report)) in claim["problem"]
 
 
 @pytest.mark.parametrize("pack_id", BRIEFS)
