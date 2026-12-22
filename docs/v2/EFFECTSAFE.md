@@ -27,7 +27,7 @@ never imports `faultlab` (the lab imports it). It is the legacy broker
   the provider cannot recognise (`identity_scope == "none"`) is refused while any attempt's
   effect is unknown (`UnsafeResend`), and so is its first send once a status read has shown that the operation already
   exists. That refusal, and the same one for a key the provider may have
-  forgotten (below), is how a duplicate hold or payment is prevented.
+  forgotten (below, with its limits), is how a duplicate hold or payment is prevented.
 - **`outcome`**: the lattice `NOT_STARTED → UNKNOWN → PENDING → SUCCEEDED | FAILED`, plus
   `CONFLICT` for contradicting terminals. `UNKNOWN` and `PENDING` never decay to `NOT_STARTED`; a
   terminal never reverts; only proof that the attempt did nothing returns a write to `NOT_STARTED` (next section).
@@ -135,7 +135,7 @@ time as `key_retention_seconds`, and `dispatch` raises `UnsafeResend` when both 
 
 1. **An earlier attempt may have acted:** the outcome is anything but `NOT_STARTED`. If every attempt was refused with an error
    that proves no effect, the operation may still be sent, however old its key is.
-2. **The key may have expired.**
+2. **The key may have expired,** as far as the journal's clock and records show.
 
 A refusal records no attempt and changes nothing. The operation can still be settled: check its status with the provider and
 pass the answer to `observe`.
@@ -145,17 +145,22 @@ pass the answer to `observe`.
 | Counted from when? | The first `dispatch` of that key for that tool: not `prepare`, and not the latest attempt. If two operations share a key, from whichever sent it first. New bytes with a new key start a new lifetime. |
 | The exact boundary? | A resend is allowed while its age is **less than** the lifetime, and refused from exactly the lifetime on. `0` means a resend that could act twice is never allowed. |
 | No lifetime declared (`None`)? | The age is **not checked**, as before: a keyed write may be resent at any time. This means "not declared", not "kept forever", so declare the lifetime whenever the provider documents one. |
-| The clock jumped backwards? | If the clock reads earlier than the last record of this operation or key, the age is unknown and the resend is refused until the clock has caught up. A tiny correction can cause one refusal; try again a moment later. Once it has caught up, the seconds it went back between any two records of this journal still count towards the age. That can refuse a resend that was safe (a clock that was wrongly ahead and then corrected), never allow one that was not. |
+| The clock jumped backwards? | If the clock reads earlier than the last record of this operation or key, the age is unknown and the resend is refused until the clock has caught up. Once it has caught up, the steps back that show between two records of this journal are added to the age. This is a help, not a guarantee: a step can be counted too small or not at all (see below), and a clock that was wrongly ahead and then corrected can make a safe resend look too old. |
 | Sent from somewhere else? | Refused, when a status read showed the operation at the provider and no send recorded here before that can explain it: there is none, or each provably did nothing. The key was then used at a time the journal does not know. |
 | A natural key? | The same rule, counted from the first attempt of the operation. The journal does not know the key itself, so it cannot see that another operation used it. |
 
 What it cannot do:
 - **It cannot see the request travel.** The check happens in `dispatch`; a slow request can reach the provider later. Declare a
   lifetime shorter than the provider's by at least your longest request time.
-- **It cannot see all clock errors.** A clock that was set back shows only when something is recorded (a refused `dispatch` is
-  not) before it has passed the last record again. Otherwise the key looks younger than it is. A status answer that was recorded with an
-  earlier time than the send it belongs to looks like a send from somewhere else, so the resend is refused. Keep the machine's clock
-  synchronised.
+- **It cannot rule out a second effect after a large change of the clock.** The journal sees a step back only as the difference
+  between two records, so the time that passed between them hides part of it, or all of it. Example: a key lives 1,000 s, the clock
+  is set back 950 s right after the send, and the next record is made 900 s after the send. The journal notes a step of 50 s, and 1,500 s after the send
+  it still allows the resend. A refused `dispatch` records nothing, so it does not show a step either. Keep the machine's clock
+  synchronised, and check the operation's status yourself after a large change.
+- **A refusal after a small correction can last.** If the clock is corrected between a send and its first status check, and that check
+  finds the operation (for example `PENDING`), the check has an earlier time than the send. That looks like a send from somewhere
+  else, and every later resend is refused too; waiting does not help. This is safe: the provider already has the request, and
+  further status checks settle it.
 - **It cannot record a second answer.** If you learn that the provider never received an attempt, you can record that only
   while the attempt has no answer yet: `deliver(attempt_id, Evidence(transport="ok", proves_no_effect=True))`. Once a timeout or
   another answer is recorded for it, the operation stays `UNKNOWN` until a status check finds it; `observe` records "not found"
@@ -166,7 +171,7 @@ What it cannot do:
   resent.
 
 For tests, `Journal(..., clock=...)` takes a function that returns the current time with its time zone. The journal stamps every
-record with it, in UTC.
+record with it, in UTC. The function must not wait for anything and must not use the journal: it is called in the middle of a write.
 
 In a file from an earlier version, the attempts it already holds count from their recorded times.
 

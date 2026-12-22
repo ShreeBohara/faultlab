@@ -14,8 +14,9 @@ legacy broker and made task-agnostic:
   effect is unknown is refused as ``UnsafeResend``: that is how a duplicate effect is prevented
   on a non-idempotent create;
 * when the contract says how long the provider remembers a key (``key_retention_seconds``), a resend
-  that could act twice is refused in the same way once that time has passed since the key was first
-  dispatched, or when the journal's clock cannot show that it has not.
+  that could act twice is refused in the same way once, by the journal's clock and records, that time has
+  passed since the key was first dispatched, or while the clock reads earlier than the last record. A change
+  of the clock that the records do not show, or show only in part, can still let a late resend through.
 """
 
 from __future__ import annotations
@@ -92,7 +93,8 @@ class Journal:
         """``namespace`` names the run the derived keys belong to: the same payload gets the same key within one namespace,
         and another key in any other. Reopen a run with the namespace it had.
 
-        ``clock`` returns the current time with its time zone; every record is stamped with it, in UTC.
+        ``clock`` returns the current time with its time zone; every record is stamped with it, in UTC. It is called in the
+        middle of a write, so it must not wait for anything and must not use the journal.
         """
         if str(path) == "":
             raise JournalError("A journal needs a path: SQLite deletes a file without a name when it is closed. To keep nothing on "
@@ -151,8 +153,8 @@ class Journal:
                 source_attempt_id TEXT, evidence TEXT NOT NULL, received_at TEXT NOT NULL)""",
             """CREATE TABLE IF NOT EXISTS key_uses(attempt_id TEXT PRIMARY KEY, action TEXT NOT NULL, key TEXT NOT NULL,
                 dispatched_at TEXT NOT NULL)""",
-            # The time of the last record, and by how much the clock then read less: ``after_attempt`` is the rowid of the last
-            # attempt recorded before the step.
+            # The time of the last record, and by how much the clock read less at the next one: ``after_attempt`` is the rowid of
+            # the last attempt recorded before the step.
             "CREATE TABLE IF NOT EXISTS clock(one INTEGER PRIMARY KEY CHECK(one=1), last TEXT)",
             "CREATE TABLE IF NOT EXISTS clock_steps(after_attempt INTEGER NOT NULL, seconds REAL NOT NULL)",
             """INSERT OR IGNORE INTO clock SELECT 1, MAX(at) FROM (SELECT MAX(prepared_at) AS at FROM operations
@@ -180,7 +182,7 @@ class Journal:
 
     def _stamp(self) -> datetime:
         """The time of a new record, read inside its transaction because waiting for another writer takes time too. If it is
-        earlier than the last record's, the clock went backwards in between, and by how much is recorded."""
+        earlier than the last record's, the clock went backwards in between, by at least the difference, which is recorded."""
         now, last = self._now(), self._db.execute("SELECT last FROM clock").fetchone()[0]
         if last is not None and now < datetime.fromisoformat(last):
             self._db.execute("INSERT INTO clock_steps SELECT COALESCE(MAX(rowid), 0), ? FROM attempts",
@@ -288,7 +290,8 @@ class Journal:
 
         A second attempt of a write the provider cannot recognise is refused while an earlier
         attempt's effect is unknown. A keyed write may be resent, but once the provider may have
-        forgotten its key only if no earlier attempt can have acted. A read may always be resent.
+        forgotten its key, by this journal's clock and records, only if no earlier attempt can have acted. A read
+        may always be resent.
         """
         sent = self._dispatch(operation_id, returns_key=False)
         return sent.attempt_id, sent.original_bytes
@@ -339,7 +342,7 @@ class Journal:
                                  key_placement=contract.key_placement)
 
     def _require_live_key(self, operation: dict, now: datetime) -> None:
-        """Refuse a resend that could act twice unless the provider must still remember the operation's key."""
+        """Refuse a resend that could act twice unless, by this journal's clock and records, the provider still remembers the key."""
         operation_id, action, key, contract = operation["operation_id"], operation["action"], operation["key"], operation["contract"]
         if key is None:                                # a natural key: known to the provider, not to the journal
             uses = "SELECT attempt_id, dispatched_at AS at FROM attempts WHERE operation_id=:id"
