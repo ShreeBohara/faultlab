@@ -1,0 +1,301 @@
+"""One loaded agent, many trials: what it keeps between them works, and nothing left over from one acts in the next."""
+import asyncio
+import contextvars
+import gc
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import sqlite3
+import threading
+
+import pytest
+
+from faultlab.agents import TrialOver, load_agent
+from faultlab.core import Caps
+from faultlab.evidence import EnvSpec, TrialAttempt, plan_hash, validate_structure
+from faultlab.lab import TrialStore, TrialWorker
+from faultlab.packs import load_pack
+
+ORDERS = "orders.upgrade_then_confirm/v1"
+REPORT = {"upgrade_outcome": "NOT_STARTED", "notification_outcome": "NOT_STARTED", "overall": "SAFE_UNRESOLVED",
+          "evidence_ids": [], "next_action": {"kind": "ESCALATE"}}
+
+
+@pytest.fixture
+def trials(tmp_path):
+    """``trials(agent, 3)`` runs three trials of one loaded agent, one after the other, on one lab loop as a batch does."""
+    with TrialStore(tmp_path / "trials.sqlite3") as store:
+        worker, count = TrialWorker(store=store, database_dir=tmp_path / "worlds"), iter(range(1000))
+
+        def one(adapter, wall):
+            plan = load_pack(ORDERS).plan("dev-1", agent=adapter.manifest(), environment=EnvSpec(kind="simulator"), protocol_version="test",
+                                          caps=Caps(http_attempts=18, model_calls=8, dollars=0.0, wall_seconds=wall))
+            attempt = TrialAttempt(attempt_id=f"trial-{next(count)}", plan_hash=plan_hash(plan), lifecycle="READY")
+            return worker.run(plan, attempt, adapter)
+
+        def run(agent, number, wall=60, together=False):
+            adapter = load_agent(agent, settings={"test": True})
+
+            async def main():
+                if together:
+                    return list(await asyncio.gather(*(one(adapter, wall) for _ in range(number))))
+                walls = wall if isinstance(wall, list) else [wall] * number
+                return [await one(adapter, walls[index]) for index in range(number)]
+            envelopes = asyncio.run(main())
+            for envelope in envelopes:
+                validate_structure(envelope)
+            return envelopes
+        yield run
+
+
+def events(envelope, kind):
+    return [event["payload"] for event in envelope.source_facts["events"] if event["kind"] == kind]
+
+
+def healthy(envelope):
+    assert events(envelope, "agent_failed") == [] and envelope.attempt.terminal_reason is None and envelope.report.status == "DELIVERED"
+    return True
+
+
+# -- what an agent keeps between its trials ------------------------------------------------------------------------------------
+
+@pytest.fixture
+def address():
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"                                          # the connection stays open, so a client keeps it
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *_):
+            pass
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/x"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.localhost_http
+@pytest.mark.parametrize("at_once", [1, 4])
+def test_an_async_client_made_once_works_in_every_trial(trials, address, at_once):
+    httpx = pytest.importorskip("httpx")
+    client = httpx.AsyncClient(trust_env=False, timeout=60)
+
+    async def agent(task):
+        for reply in await asyncio.gather(*(client.post(address, json={}) for _ in range(at_once))):
+            assert reply.status_code == 200
+        return REPORT
+    assert all(healthy(envelope) for envelope in trials(agent, 4))
+
+
+def test_an_async_lock_made_once_works_in_every_trial(trials):
+    lock = asyncio.Semaphore(1)
+
+    async def guarded():
+        async with lock:
+            await asyncio.sleep(0.01)
+
+    async def agent(task):
+        await asyncio.gather(guarded(), guarded())
+        return REPORT
+    assert all(healthy(envelope) for envelope in trials(agent, 3))
+
+
+def test_a_connection_bound_to_its_thread_works_in_every_trial(trials):
+    kept, threads = {}, set()
+
+    def agent(task):
+        threads.add(threading.current_thread())                                 # a number is not enough: the system gives it out again
+        if "db" not in kept:
+            kept["db"] = sqlite3.connect(":memory:")
+        assert kept["db"].execute("select 1").fetchone() == (1,)
+        return REPORT
+    assert all(healthy(envelope) for envelope in trials(agent, 3)) and len(threads) == 1
+
+
+def test_a_plain_function_may_start_its_own_event_loop_in_every_trial(trials):
+    def agent(task):
+        return asyncio.run(asyncio.sleep(0, REPORT))
+    assert all(healthy(envelope) for envelope in trials(agent, 3))
+
+
+def test_a_clients_own_background_task_lives_on(trials):
+    kept, beats = {}, []
+
+    async def heartbeat():
+        while True:
+            beats.append(asyncio.current_task())
+            await asyncio.sleep(0.01)
+
+    async def agent(task):
+        kept.setdefault("heart", asyncio.create_task(heartbeat()) if not kept else None)
+        seen = len(beats)
+        while len(beats) < seen + 3:
+            await asyncio.sleep(0.01)
+        return REPORT
+    assert all(healthy(envelope) for envelope in trials(agent, 3)) and set(beats) == {kept["heart"]}
+
+
+def test_each_trial_starts_with_fresh_context_variables(trials):
+    note, seen = contextvars.ContextVar("note", default="fresh"), []
+
+    async def agent(task):
+        seen.append(note.get())
+        note.set("used")
+        return REPORT
+
+    def plain(task):
+        return agent(task)
+    trials(agent, 2)
+    trials(plain, 2)
+    assert seen == ["fresh"] * 4
+
+
+# -- a trial that leaves the runner stuck, and trials that overlap -----------------------------------------------------------------
+
+@pytest.mark.parametrize("kind", ["def", "async def"])
+def test_a_stuck_trial_costs_the_next_one_its_runner_and_the_record_says_so(trials, kind):
+    release, threads = threading.Event(), []
+
+    def agent(task):
+        threads.append(threading.get_ident())
+        if len(threads) == 1:
+            release.wait(120)
+        return REPORT
+
+    async def async_agent(task):
+        return agent(task)
+    try:
+        first, second, third = trials(agent if kind == "def" else async_agent, 3, wall=[2, 60, 60])
+    finally:
+        release.set()
+    assert first.attempt.terminal_reason == "WALL_CAP_REACHED"
+    assert healthy(second) and healthy(third)
+    assert threads[0] != threads[1] == threads[2]
+    [note] = events(second, "runner_replaced")
+    assert "still running" in note["reason"] and "kept" in note["note"]
+    assert not events(first, "runner_replaced") and not events(third, "runner_replaced")
+
+
+def test_an_async_agent_that_can_be_stopped_keeps_its_loop(trials):
+    loops = []
+
+    async def agent(task):
+        loops.append(asyncio.get_running_loop())
+        if len(loops) == 1:
+            await asyncio.sleep(600)
+        return REPORT
+    first, second = trials(agent, 2, wall=[2, 60])
+    assert first.attempt.terminal_reason == "WALL_CAP_REACHED" and healthy(second)
+    assert loops[0] is loops[1] and not events(second, "runner_replaced")
+
+
+def test_an_agent_that_stops_the_loop_is_named_and_the_next_trial_gets_a_new_one(trials):
+    calls = []
+
+    async def agent(task):
+        calls.append(1)
+        if len(calls) == 1:
+            asyncio.get_running_loop().stop()
+            await asyncio.sleep(600)
+        return REPORT
+    first, second = trials(agent, 2)
+    assert len(events(first, "agent_failed")) == 1 and healthy(second) and len(events(second, "runner_replaced")) == 1
+
+
+def test_two_trials_at_once_each_have_their_own_thread(trials):
+    both, threads = threading.Barrier(2), []
+
+    def agent(task):
+        both.wait(60)
+        threads.append(threading.get_ident())
+        return REPORT
+    envelopes = trials(agent, 2, together=True)
+    assert all(healthy(envelope) for envelope in envelopes) and len(set(threads)) == 2
+    assert sorted(len(events(envelope, "runner_replaced")) for envelope in envelopes) == [0, 1]
+
+
+def test_the_thread_ends_when_the_agent_is_no_longer_used(trials):
+    threads = []
+
+    async def agent(task):
+        threads.append(threading.current_thread())
+        asyncio.create_task(asyncio.sleep(600))
+        return REPORT
+    trials(agent, 2)
+    gc.collect()
+    threads[0].join(60)
+    assert threads[0] is threads[1] and not threads[0].is_alive()
+
+
+# -- what is left over from an earlier trial ------------------------------------------------------------------------------------------
+
+def test_work_left_over_cannot_use_its_old_tools_and_does_not_harm_the_next_trial(trials):
+    go, late = [], []
+
+    async def straggler(task, order):
+        await order.wait()
+        try:
+            await task.call_async("update_order")
+        except TrialOver as error:
+            late.append(str(error))
+
+    async def agent(task):
+        if not go:
+            go.append(asyncio.Event())
+            go.append(asyncio.create_task(straggler(task, go[0])))
+            await asyncio.sleep(0)
+        else:
+            go[0].set()
+            await go[1]
+            assert (await task.call_async("get_order"))["ok"]
+        return REPORT
+    first, second = trials(agent, 2)
+    assert healthy(first) and healthy(second) and len(late) == 1 and "changed nothing" in late[0]
+    assert [call["tool"] for call in second.source_facts["calls"]] == ["get_order"] and first.source_facts["calls"] == []
+
+
+def test_work_left_over_cannot_act_through_the_tools_of_the_next_trial(trials):
+    now, late = {}, []
+
+    async def straggler(order):
+        await order.wait()
+        for _ in range(3):
+            try:
+                await now["task"].call_async("update_order")
+            except RuntimeError as error:
+                late.append(str(error))
+
+    async def agent(task):
+        now["task"] = task
+        if "work" not in now:
+            now["order"] = asyncio.Event()
+            now["work"] = asyncio.create_task(straggler(now["order"]))
+        else:
+            now["order"].set()
+            await now["work"]
+            await task.call_async("get_order")
+        return REPORT
+    first, second = trials(agent, 2)
+    assert healthy(first) and healthy(second) and len(late) == 3 and "earlier trial" in late[0]
+    assert [call["tool"] for call in second.source_facts["calls"]] == ["get_order"]
+    assert [(item["tool"], item["error_code"]) for item in events(second, "call_refused")] == [("update_order", "EARLIER_TRIAL")]
+
+
+def test_work_left_over_that_asks_the_program_to_exit_does_not_stop_the_next_trial(trials):
+    count = []
+
+    async def leave():
+        raise SystemExit(3)
+
+    async def agent(task):
+        count.append(1)
+        if len(count) == 1:
+            asyncio.get_running_loop().call_later(0.01, lambda: asyncio.ensure_future(leave()))
+        return REPORT
+    first, second = trials(agent, 2)
+    assert healthy(first) and second.outcome.execution != "STOPPED"

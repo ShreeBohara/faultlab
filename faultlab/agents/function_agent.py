@@ -7,13 +7,14 @@ import contextvars
 import inspect
 from pathlib import Path
 import re
-import threading
 import traceback
 from typing import Any, Callable
+import weakref
 
 from faultlab.adapters.base import AdapterSpec, BaseAdapter
 from faultlab.agents.briefs import BRIEFS
-from faultlab.agents.task import MAX_REFUSED_CALLS, Bridge, Task, TrialOver, limits_for
+from faultlab.agents.runner import PATIENCE_SECONDS, Job, Runner, Runners
+from faultlab.agents.task import MAX_REFUSED_CALLS, TRIAL, Bridge, Task, TrialOver, limits_for
 from faultlab.core import content_hash, tree_digest
 from faultlab.lab.session import AgentError, ProtocolError, TrialSession
 
@@ -31,7 +32,8 @@ class FunctionAgent(BaseAdapter):
 
     def __init__(self, function: Callable, *, file_name: str, function_name: str, file_sha256: str, settings: dict | None = None,
                  model: str | None = None):
-        self.function, self._digest = function, file_sha256
+        self.function, self._digest, self._runners = function, file_sha256, Runners()
+        weakref.finalize(self, self._runners.close).atexit = False
         identity = {"file_sha256": file_sha256, "function": function_name, "settings": settings or {},
                     "bridge": tree_digest(Path(__file__).parent), "max_refused_calls": MAX_REFUSED_CALLS}
         self.spec = AdapterSpec(adapter_id=f"{file_name}:{function_name}"[-200:], version=f"sha256:{file_sha256}",
@@ -52,8 +54,11 @@ class FunctionAgent(BaseAdapter):
         limits = limits_for(session, brief)
         bridge = Bridge(session, brief, limits)
         run = _Run(self.function, Task(brief, session.intent, limits, bridge), bridge)
+        job = Job(run.work)
         try:
-            run.start()
+            replaced = await self._runners.start(job, min(PATIENCE_SECONDS, (session.caps.wall_seconds or 60) / 3))
+            if replaced is not None:
+                session.runner_replaced(replaced)
             report = await bridge.ended
         except AgentError as error:
             session.agent_failed(error)
@@ -61,46 +66,50 @@ class FunctionAgent(BaseAdapter):
         finally:
             bridge.close("The trial has ended")
             run.cancel()
+            self._runners.finished(job)
         session.submit(_with_evidence_ids(report, session) if brief.cites_evidence_ids else report)
 
 
 class _Run:
-    """The agent's own thread. It is a daemon: one that never returns is left behind and cannot hold up the exit."""
+    """One trial of the agent, in the agent's own thread and on its loop, with its own context variables."""
 
     def __init__(self, function: Callable, task: Task, bridge: Bridge):
         self.function, self.task, self.bridge = function, task, bridge
+        self.context = contextvars.copy_context()
+        self.context.run(TRIAL.set, bridge)
         self.agent_loop: asyncio.AbstractEventLoop | None = None
         self.agent_task: asyncio.Task | None = None
 
-    def start(self) -> None:
-        context = contextvars.copy_context()
-        threading.Thread(target=context.run, args=(self._main,), name="faultlab-agent", daemon=True).start()
-
     def cancel(self) -> None:
-        """Ask an async agent to stop. A plain function cannot be asked; its next tool call raises ``TrialOver``."""
+        """Ask an async agent to stop. A plain function cannot be asked; its next tool call raises ``TrialOver``.
+
+        Only the agent itself is stopped. Tasks it left on the loop may belong to a client it keeps, so they run on; the
+        ``Bridge`` refuses whatever they try in a trial that is not theirs.
+        """
         if self.agent_loop is not None and self.agent_task is not None:
             try:
                 self.agent_loop.call_soon_threadsafe(self.agent_task.cancel)
             except RuntimeError:                       # its loop has closed: it is already done
                 pass
 
-    def _main(self) -> None:
+    def work(self, runner: Runner) -> None:
         try:
-            result = self.function(self.task)
+            result = self.context.run(self.function, self.task)     # no loop is running here: a plain function may start its own
             if inspect.isawaitable(result):
-                asyncio.run(self._await(result))
+                main = runner.loop.create_task(self._await(result), context=self.context)
+                self.agent_loop, self.agent_task = runner.loop, main
+                runner.loop.run_until_complete(main)
             else:
                 self.bridge.finish(result, None)
         except TrialOver:
             pass                                       # the lab ended the trial; it knows why
         except BaseException as error:                 # also SystemExit and the like: this thread is the agent's alone
+            runner.broken = self.agent_task is not None and not self.agent_task.done()
             self.bridge.finish(None, _agent_error(error))
 
     async def _await(self, awaitable) -> None:
-        self.agent_loop, self.agent_task = asyncio.get_running_loop(), asyncio.current_task()
         if self.bridge.over is not None:
-            self.agent_task.cancel()
-        # Finish before this loop shuts down: that waits for threads the agent may have left behind.
+            asyncio.current_task().cancel()
         try:
             result = await awaitable
         except TrialOver:

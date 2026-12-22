@@ -1,0 +1,160 @@
+"""The thread and event loop an agent runs in: one for all its trials.
+
+A client, a lock or a database connection that an agent makes once belongs to the event loop or the thread it was made in, so
+every trial of one loaded agent runs in the same thread, on the same loop. The loop also runs between trials, for a client's own
+background work. A trial that does not come back leaves its runner stuck; the next trial then gets a new one and is told so.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from typing import Callable
+
+PATIENCE_SECONDS = 5.0          # how long a trial waits for the one before it to stop, at most a third of its own time
+STUCK = "the previous trial of this agent was still running"
+STOPPED = "the previous trial stopped the agent's event loop"
+OVERLAP = "another trial of this agent was running at the same time"
+
+
+class Job:
+    """One trial's work for a runner. ``work(runner)`` runs in the runner's thread, at most once: each hand-over has its own
+    ticket, and only the latest one counts."""
+
+    def __init__(self, work: Callable[["Runner"], None]):
+        self.work, self.lab_loop, self.taken = work, asyncio.get_running_loop(), asyncio.Event()
+        self.holds_kept_runner = False
+        self.ticket: object | None = object()          # None once a runner has begun, or the lab has given up
+        self._lock = threading.Lock()
+
+    def take_back(self) -> bool:
+        """Make the job free for another runner; False when one has already begun it."""
+        with self._lock:
+            if self.ticket is None:
+                return False
+            self.ticket = object()
+            return True
+
+    def withdraw(self) -> None:
+        with self._lock:
+            self.ticket = None
+
+    def run(self, runner: "Runner", ticket: object) -> None:
+        with self._lock:
+            if self.ticket is not ticket:
+                return
+            self.ticket = None
+        try:
+            self.lab_loop.call_soon_threadsafe(self.taken.set)
+        except RuntimeError:                           # the lab's run is over, and with it this trial
+            return
+        self.work(runner)
+
+
+class Runner:
+    """A daemon thread with an event loop: one that never comes back is left behind and cannot hold up the exit."""
+
+    def __init__(self):
+        self.loop = asyncio.new_event_loop()
+        self.loop.set_exception_handler(_report_problem)
+        self.broken = False                            # its loop was stopped in the middle of a trial
+        self._inbox: asyncio.Queue = asyncio.Queue()
+        threading.Thread(target=self._main, name="faultlab-agent", daemon=True).start()
+
+    def submit(self, job: Job | None) -> None:
+        try:
+            self.loop.call_soon_threadsafe(self._inbox.put_nowait, job and (job, job.ticket))
+        except RuntimeError:                           # it has ended: the job is never taken
+            pass
+
+    def retire(self) -> None:
+        """End the thread once it has nothing left to do."""
+        self.submit(None)
+
+    def _main(self) -> None:
+        following = None
+        while not (self.broken or self.loop.is_closed()):
+            following = following or self.loop.create_task(self._inbox.get())
+            try:
+                self.loop.run_until_complete(following)
+            except BaseException:                      # something an earlier trial left running raised SystemExit, or stopped the loop
+                continue
+            item, following = following.result(), None
+            if item is None:
+                break
+            job, ticket = item
+            job.run(self, ticket)
+            del item, job                              # an idle runner keeps nothing of the last trial
+        self._close()
+
+    def _close(self) -> None:
+        if self.loop.is_closed():
+            return
+        self.loop.set_exception_handler(lambda loop, context: None)
+        try:
+            left = asyncio.all_tasks(self.loop)
+            for task in left:
+                task.cancel()
+            if left:
+                self.loop.run_until_complete(asyncio.wait(left, timeout=PATIENCE_SECONDS))
+            self.loop.run_until_complete(self.loop.shutdown_asyncgens())
+        except BaseException:
+            pass
+        finally:
+            self.loop.close()
+
+
+def _report_problem(loop: asyncio.AbstractEventLoop, context: dict) -> None:
+    """Python's usual report on stderr, except for leftover work that was stopped because its trial is over."""
+    from faultlab.agents.task import TrialOver
+    if not isinstance(context.get("exception"), TrialOver):
+        loop.default_exception_handler(context)
+
+
+class Runners:
+    """The runner one loaded agent keeps, and the replacements it needs."""
+
+    def __init__(self):
+        self._lock, self._kept, self._in_use = threading.Lock(), None, False
+
+    async def start(self, job: Job, patience: float) -> str | None:
+        """Run the job. Returns why it does not run where the earlier trials ran, or None when it does (or is the first)."""
+        with self._lock:
+            overlap, self._in_use = self._in_use, True
+            job.holds_kept_runner = not overlap
+        if overlap:
+            extra = Runner()
+            extra.submit(job)
+            extra.retire()
+            return OVERLAP
+        why = None
+        if self._kept is not None:
+            if self._kept.broken or self._kept.loop.is_closed():
+                why = STOPPED
+            else:
+                self._kept.submit(job)
+                try:
+                    await asyncio.wait_for(job.taken.wait(), patience)
+                    return None
+                except TimeoutError:
+                    if not job.take_back():            # begun at the last moment
+                        return None
+                    why = STUCK
+            self._kept.retire()
+        self._kept = Runner()
+        self._kept.submit(job)
+        return why
+
+    def finished(self, job: Job) -> None:
+        """The lab is done with this trial, whether or not the agent has come back."""
+        job.withdraw()
+        if job.holds_kept_runner:
+            with self._lock:
+                self._in_use, job.holds_kept_runner = False, False
+
+    def close(self) -> None:
+        if self._kept is not None:
+            self._kept.retire()
+
+
+__all__ = ["Job", "PATIENCE_SECONDS", "Runner", "Runners"]

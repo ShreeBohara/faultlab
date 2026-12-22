@@ -258,6 +258,12 @@ class TrialSession:
         """Record that the agent's own code raised, with its message."""
         self._event("agent_failed", {"error_type": error.error_type, "message": error.message, "where": error.where})
 
+    def runner_replaced(self, reason: str) -> None:
+        """Record that the agent does not run in the thread and event loop of its earlier trials, and what that means."""
+        self._event("runner_replaced", {"reason": reason, "note": "This trial ran in a new thread with a new event loop. A client, lock or "
+                                        "connection the agent kept from an earlier trial can fail there; that is not a mistake in this trial."},
+                    plane="evaluator")
+
     def _deliver(self, call_id, attempt_id, tool, contract, operation_id, result: TransportResult, reports_on: str | None,
                  request: dict | None = None) -> Observation:
         body = result.body if isinstance(result.body, dict) else None

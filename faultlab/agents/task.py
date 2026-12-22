@@ -2,14 +2,15 @@
 
 The agent runs in its own thread, so a function that never returns cannot hold up the batch. Every tool call is handed to
 the lab's event loop, which runs the calls one at a time in the order they arrive. That makes calls from other threads, or
-several at once, safe. Refused, with a clear error and no effect: a call after the trial is over (``TrialOver``), a call from
-another process, and a waiting call made on the lab's own thread.
+several at once, safe. Refused, with a clear error and no effect: a call after the trial is over (``TrialOver``), a call by
+work that an earlier trial left running, a call from another process, and a waiting call made on the lab's own thread.
 """
 
 from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextvars
 import json
 import math
 import os
@@ -24,6 +25,9 @@ MAX_REFUSED_CALLS = 10          # wrong or surplus calls an agent gets an answer
 TURNS = 8                       # the bookings checks give an agent this many turns, the last one for its report
 KERNEL_HTTP_ATTEMPTS = 18
 POLL_SECONDS = 0.5              # how often a waiting call looks whether the trial has ended meanwhile
+
+TRIAL: contextvars.ContextVar["Bridge | None"] = contextvars.ContextVar("faultlab_trial", default=None)      # whose work this is
+LEFT_OVER = "This call comes from work that an earlier trial left running, so it was not made. Start such work anew in each trial."
 
 
 class TrialOver(BaseException):
@@ -105,20 +109,36 @@ class Bridge:
         self.ended: asyncio.Future = self.loop.create_future()     # the agent's report, or why the trial stops here
         self.over: str | None = None                               # why no further call is taken
         self.made = self.refused = 0
+        self.left_over_seen = False
 
     # -- the agent's side ------------------------------------------------------------------------------
 
     def call(self, name: Any, inputs: Any) -> dict:
+        self._check_caller(name, inputs)
         return self._wait(self._call_on_lab(name, inputs))
 
     async def call_async(self, name: Any, inputs: Any) -> dict:
+        self._check_caller(name, inputs)
         future = asyncio.wrap_future(self._send(self._call_on_lab(name, inputs)))
         while not (await asyncio.wait({future}, timeout=POLL_SECONDS))[0]:
             self._check_open()
         return self._result(future.result())
 
     def usage(self, amounts: dict) -> None:
+        self._check_caller("record_usage", amounts)
         self._wait(self._usage_on_lab(amounts))
+
+    def _check_caller(self, name: Any, inputs: Any) -> None:
+        """Refuse work that belongs to another trial. A thread the agent started itself carries no trial, and is let through."""
+        caller = TRIAL.get()
+        if caller is None or caller is self or os.getpid() != self.process:
+            return
+        if self.over is None:
+            try:
+                self.loop.call_soon_threadsafe(self._left_over_on_lab, name, inputs)
+            except RuntimeError:
+                pass
+            raise RuntimeError(LEFT_OVER)
 
     def _wait(self, work) -> Any:
         if threading.get_ident() == self.lab_thread and os.getpid() == self.process:
@@ -186,6 +206,11 @@ class Bridge:
         replies = [self._reply(number) for number in range(seen, len(self.session.observations))]
         reply = replies.pop()
         return ({**reply, "earlier_attempts": replies} if replies else reply), None
+
+    def _left_over_on_lab(self, name: Any, inputs: Any) -> None:
+        if self.over is None and not self.left_over_seen:           # once is enough for the reader
+            self.left_over_seen = True
+            self.session.refuse_call(name, inputs, "EARLIER_TRIAL", LEFT_OVER)
 
     def _reply(self, index: int) -> dict:
         observation = self.session.observations[index]
