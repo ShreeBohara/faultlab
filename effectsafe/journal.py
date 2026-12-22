@@ -39,6 +39,10 @@ class JournalError(ValueError):
     """A request the journal refuses: changed bytes, an unknown operation, an unsafe resend."""
 
 
+class UnknownOperation(JournalError):
+    """No operation with this id was ever prepared in this journal."""
+
+
 class UnsafeResend(JournalError):
     """Re-sending could create a second effect: the provider cannot recognise the operation, or may have
     forgotten its key, and an earlier attempt may have acted."""
@@ -192,7 +196,7 @@ class Journal:
         with self._lock:
             row = self._db.execute("SELECT * FROM operations WHERE operation_id=?", (operation_id,)).fetchone()
         if row is None:
-            raise JournalError("Unknown operation")
+            raise UnknownOperation("Unknown operation")
         return self._operation(row)
 
     def _operation(self, row) -> dict:

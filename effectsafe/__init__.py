@@ -11,11 +11,11 @@ This package never imports ``faultlab``; the lab imports it. Extracted from the 
 
 from effectsafe.contract import ToolContract
 from effectsafe.intent import Intent, canonical_json, derive_key, digest
-from effectsafe.journal import Journal, JournalError, KeyedDispatch, UnsafeResend
+from effectsafe.journal import Journal, JournalError, KeyedDispatch, UnknownOperation, UnsafeResend
 from effectsafe.outcome import CONFLICT, FAILED, NOT_STARTED, PENDING, SUCCEEDED, UNKNOWN, Evidence, OperationState, reconcile
 from effectsafe.rules import HookResult, Interpreter, Rule, RulePolicy, Step
 
 __version__ = "0.1.0a0"
 __all__ = ["CONFLICT", "FAILED", "NOT_STARTED", "PENDING", "SUCCEEDED", "UNKNOWN", "Evidence", "HookResult", "Intent",
            "Interpreter", "Journal", "JournalError", "KeyedDispatch", "OperationState", "Rule", "RulePolicy", "Step", "ToolContract",
-           "UnsafeResend", "canonical_json", "derive_key", "digest", "reconcile"]
+           "UnknownOperation", "UnsafeResend", "canonical_json", "derive_key", "digest", "reconcile"]

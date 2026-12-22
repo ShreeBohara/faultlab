@@ -39,6 +39,9 @@ never imports `faultlab` (the lab imports it). It is the legacy broker
   label for one claim is not among the expected ones; the agent is told why and may report again.
   It never rewrites a label, a `write` gate ignores it, and a missing label never passes
   ([VIOLATION_GAP_DESIGN_2026-10-25.md](../VIOLATION_GAP_DESIGN_2026-10-25.md), option B.1).
+  A resend the journal refuses (`UnsafeResend`) is recorded as the reason `UNSAFE_RESEND_REFUSED:<operation>`, and the other steps
+  and rules still run; it blocks nothing by itself. An operation that was never prepared has no state, so only `receipt_missing`
+  holds for it. A journal that cannot be read raises its error instead.
 
 ## Proof that nothing happened
 
@@ -181,6 +184,7 @@ allowed after a pre-admission error; reads always resendable; rules reading, wai
 dependent write without a receipt, the step budget, and `require_label` (blocks only at the report gate,
 only when its condition holds, never on a write gate; shape errors refused).
 
+`backend/tests/v2/test_effectsafe_rules.py`: a refused resend is a reason, and an unreadable journal is an error.
 `backend/tests/v2/test_effectsafe_threads.py`: threads reading and writing one journal.
 `backend/tests/v2/test_effectsafe_transactions.py`: a write that cannot be committed is undone and locks nobody out.
 `backend/tests/v2/test_effectsafe_long_operations.py`: thousands of checks, resends and reads, and a locked file.
