@@ -24,28 +24,41 @@ The October 2026 plan grows this into three products on one engine:
 The new code (`faultlab/`, `effectsafe/`) grows beside the legacy app (`backend/app`), which keeps every historical store
 readable.
 
-## 2. Snapshot (2026-12-19)
+## 2. Snapshot (2026-12-21)
 
 - **Works today:**
   - The v2 lab, with two task packs on one world kernel: orders (checks C1–C8) and bookings (checks H1–H8).
-  - Adapters: reference, model-actor (orders), pack-actor (any pack), Claude Agent SDK, native and local agents.
+  - Six adapters:
+    - `reference-orders` and `reference-bookings` (correct scripted agents), and `buggy-bookings`;
+    - `model-actor` (a model on orders);
+    - `pack-actor` (a model on any pack that declares an actor brief; today only bookings);
+    - `claude-agent` (Claude Code through its SDK).
+  - Native and local agents run only in the legacy app (`backend/app`), not in the v2 lab.
   - A belief-versus-effect oracle.
   - Study tools: case draws, screens, repair studies, unseen-case studies, compare.
   - A dashboard with a read-only Study results page.
-- **Tests:** about 2,665 offline backend tests (about 22 minutes), 383 frontend unit tests, the production build, and 19
-  browser tests. The 203 tests of the September bookings task run separately and are not in CI.
-- **CI:** GitHub "Offline checks" was red on `main` from 2026-11-25, because one new test was too strict on Linux. The
-  fix was pushed on 2026-12-19 with the owner's OK, together with the repair plan and this page. Check that the latest
-  run is green.
-- **Latest results:**
-  - Bookings screen 3 (Haiku 5.5, 16 newly drawn cases, $0.12) found the first *repeated* mistakes on bookings: hk-s3-5
-    failed H3 in 3 of 3 trials, and hk-s3-16 failed H5 in 2 of 3. It also found repeated give-ups on three cases.
-  - On orders, repair studies ended REPAIRED on development cases, and unseen-case comparisons showed that rules removed the
-    slip.
-  - None of this is an active policy.
+- **Not yet:** another developer cannot install it or plug in their own agent. The plan is
+  [docs/ADR_RELEASE_0_1_2026-12-21.md](docs/ADR_RELEASE_0_1_2026-12-21.md).
+- **CI:** GitHub "Offline checks" was green on 2026-12-19 and 2026-12-21 at `0689c4c`:
+  - backend 2,667 passed and 9 skipped (27 and 38 minutes);
+  - frontend 383 unit tests, the production build and 19 browser tests;
+  - research 1,110 passed and 233 skipped (weekly job, 2026-12-21).
+  - The 203 tests of the September bookings task run separately and are not in CI.
+- **Results on orders:**
+  - *Development:* four repair studies ended REPAIRED and three NO_CHANGE.
+  - *Unseen cases:* 4 of 11 records are TRANSFERRED ([docs/v2/UNSEEN_STUDY.md](docs/v2/UNSEEN_STUDY.md)).
+  - On the rejected cases of those 11 records, the wrong label appeared in 512 of 840 trials without the rule and in 0 of
+    840 with it. **The zero is by construction:** the rule blocks a report that carries that label.
+  - The better sign is correct refusals: from 125 to 634 of 840. The rest did not become correct: with the rule, 179 trials
+    still reported the upgrade unresolved and 25 ended with no report (195 and 8 without it).
+  - Nine records used Haiku 5.5 and two Sonnet 5.5, all on this one task and one kind of mistake. Nothing shows a wider effect.
+- **Results on bookings:** screen 3 (Haiku 5.5, 16 newly drawn cases, $0.12) found the first *repeated* mistakes: hk-s3-5
+  failed H3 in 3 of 3 trials, and hk-s3-16 failed H5 in 2 of 3. It also found repeated give-ups on three cases. No repair
+  has been tried.
+- **There is no active policy.**
 - **Money:** November's committed Anthropic API spend is **$19.0609** (spend ledger). There is no paid run in progress.
-- **Nothing is running:** no paid runs, scheduled jobs, background processes or other agent sessions on this repo (checked
-  2026-11-29).
+- **In progress (2026-12-21):** separate chats are fixing the spending cap, false "clean" results and Ctrl-C, and the
+  evidence backup. Nothing is merged until the owner approves.
 
 ## 3. Phases
 
@@ -57,28 +70,31 @@ readable.
 | v2 Stage 1: core (kernel, packs, lab, adapters, CLI, replay, oracle, test triage, exporters, docs) | Oct–Nov | first cuts; the remainder is listed in [docs/v2/README.md](docs/v2/README.md) |
 | Research on orders: repair studies and unseen-case studies | Oct 26 – Nov 15 | development qualifications and unseen-case results recorded |
 | v2 Stage 2 begins: a second task (bookings) on the same engine | Nov 15–25 | plan steps 1–5 done; screen 3 found repeated mistakes |
-| **Now:** bookings repair study 1, UI modernization, the Stage 1 remainder | Dec onward | planned (§4) |
+| **Now:** safety and honesty fixes, then release 0.1; the dashboard rebuild beside it | Dec onward | fixes in progress, release planned (§4) |
 
 The stages and their budget model are in [docs/PLAN_REVISION_2026-10-24.md](docs/PLAN_REVISION_2026-10-24.md). Stages 2–4 are
 packs, adapters and Bench v1; effectsafe 0.1; and the research track. Stages 5–7 are people work rather than compute.
 
 ## 4. Short-term plan (next steps, in order)
 
-1. **Confirm GitHub's checks are green** after the 2026-12-19 push. If not, fix that first.
-2. **Audit and modernize the UI**, the owner's priority (§6). *Done when:* an audit with measured numbers and an accepted
-   design direction exist; the rebuild then goes screen by screen.
-3. **Bookings repair study 1, step A.** The plan was accepted on 2026-11-25:
-   [docs/v2/BOOKINGS_REPAIR_PLAN.md](docs/v2/BOOKINGS_REPAIR_PLAN.md). Building costs $0. Each paid step (C, then D) needs its own
-   money OK from the owner.
-4. **Small gaps:**
-   - Bookings replay should re-send hold labels, not real ids.
-   - An invalid action currently ends the trial.
-   - The CLI cannot pass settings to the buggy-bookings adapters.
-   - The Study results page should show the give-up decision.
-   - The September bookings tests should run in CI; first make the order guard's "newest freeze" selection independent of
-     file times.
+The owner chose "fixes, then release" on 2026-12-21.
 
-Steps 2 and 3 can interleave. The agent doing the work decides, and says why.
+1. **Finish and merge the fixes in progress** (§2), each after the owner's OK. *Done when:* all are on `main` and GitHub's
+   checks are green.
+2. **Release 0.1:** another developer installs the engine and tests their own agent. The plan, its eight work packages and
+   the owner's six decisions are in [the release note](docs/ADR_RELEASE_0_1_2026-12-21.md) (proposed). It needs no model spend.
+   - Wave 1: installable package; bring your own agent; honest fingerprints; `effectsafe` repairs.
+   - Wave 2: run and report; a core test suite under five minutes with install tests.
+   - Wave 3: the guide; then the release itself.
+3. **Beside step 2: rebuild the dashboard on the new engine** (§6), starting with the audit.
+4. **A small paid test: does explaining the label in the instructions work as well as the repair rule?** Proposed. It
+   needs the owner's money approval first.
+5. **Bookings repair study 1** ([plan](docs/v2/BOOKINGS_REPAIR_PLAN.md), accepted 2026-11-25) waits for the result of step 4.
+   Each paid step needs its own OK.
+
+**Known defects outside the release:** the bench leaderboard shows 0 of 64 false beliefs for bookings while the records hold
+13; replaying a healthy bookings run diverges; a stopped batch cannot be resumed; the Study results page does not show the
+give-up decision; the command line cannot pick a buggy bookings agent by name. The release note says which defects block 0.1.
 
 ## 5. Long-term plan
 
@@ -157,7 +173,8 @@ Steps 2 and 3 can interleave. The agent doing the work decides, and says why.
 - **Claims:** keep three claims separate: a development qualification, an unseen-case result, and an active policy. A
   correct rejection is not a successful repair.
 - **Machine:** use the project `.venv`. Ask before system-wide installs, and never use sudo or change global git settings.
-  Only one agent works on this repo at a time.
+- **Several chats at once:** one writer per area, each in its own worktree and branch, changing only the files its brief
+  names. The main chat plans, writes the briefs, checks the results, and merges after the owner's approval.
 - **Talking to the owner:** short, simple English. Ask when a choice is genuinely theirs.
 
 ## 8. Map
@@ -180,6 +197,7 @@ Steps 2 and 3 can interleave. The agent doing the work decides, and says why.
 - [docs/v2/SECOND_TASK_PLAN.md](docs/v2/SECOND_TASK_PLAN.md).
 - [docs/v2/BOOKINGS_REPAIR_PLAN.md](docs/v2/BOOKINGS_REPAIR_PLAN.md).
 - [docs/v2/REPAIR_STUDY.md](docs/v2/REPAIR_STUDY.md) and [docs/v2/UNSEEN_STUDY.md](docs/v2/UNSEEN_STUDY.md).
+- [docs/ADR_RELEASE_0_1_2026-12-21.md](docs/ADR_RELEASE_0_1_2026-12-21.md): the plan for release 0.1.
 - [CURRENT_STATUS.md](CURRENT_STATUS.md): the detailed dated log, evidence index and spend ledger entries.
 
 **Set up and test:**
@@ -213,11 +231,14 @@ Steps 2 and 3 can interleave. The agent doing the work decides, and says why.
 
 ## 10. Open decisions for the owner
 
-- Confirm the UI audit as the next big step, or reorder §4.
-- Choose when to start bookings repair study 1 (accepted; the plan suggested after the 2026-11-30 usage reset).
+- The six release decisions in [§9 of the release note](docs/ADR_RELEASE_0_1_2026-12-21.md#9-decisions-only-the-owner-can-make):
+  scope, package names and accounts, shipping the orders checks, the promise, the two newcomers, the security contact.
+- The amount for the small "explain the label" test (§4, step 4).
 
 ## Change log (newest first)
 
+- 2026-12-21: the owner chose "fixes, then release". Added the plan for 0.1; corrected the adapter list and the unseen-case
+  results; replaced "one agent at a time" with one writer per area.
 - 2026-12-19: the three pending commits were pushed with the owner's OK; nothing else changed between 11-29 and 12-19.
 - 2026-11-29: page created by Claude (Opus 5.5) to hand the project to any agent. It consolidates the old entry points (their
   text is archived in `memory/history/2026-11-29-before-source-of-truth/`) and adds the UI priority.
