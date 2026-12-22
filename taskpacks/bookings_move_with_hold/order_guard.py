@@ -12,7 +12,9 @@ What it does, in plain words:
    the order task's checks file to compute scorer_hash; the guard never prints or parses them.
 2. Compares the five order-task identities (service, contract, scorer, interpreter and dependency
    lock hashes) with the values recorded when this phase started (order_identity_baseline.json)
-   and with the latest working-tree freeze found in artifacts/.
+   and with the latest working-tree freeze found in artifacts/. A freeze holds no date of its own, so
+   its date is the one in its path (artifacts/<work>-YYYY-MM-DD/...), never the file time: a fresh
+   checkout gives every file the same time.
 3. Lists backend/, contracts/, audit/, frontend/, scripts/ and docs/ by name only and confirms that
    nothing carrying this pack's names was added there.
 
@@ -23,6 +25,7 @@ Standard library only; never imports app.*.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -70,9 +73,19 @@ def run_gate_freeze(root=ROOT):
     return json.loads(done.stdout)
 
 
+def freeze_date(relative):
+    """The last YYYY-MM-DD in a freeze's path below artifacts/, or '' (older than any date) without one."""
+    dates = re.findall(r'(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)', relative.as_posix())
+    return dates[-1] if dates else ''
+
+
 def latest_freeze(root=ROOT):
-    """The newest working-tree gate-freeze output in artifacts/ (checkpoint freezes are other trees)."""
-    best = None
+    """The newest working-tree gate-freeze output in artifacts/ (checkpoint freezes are other trees).
+
+    Several freezes can share the newest date. Nothing says which of them came last, so they must agree on the
+    order identities; the first by path then stands for all of them. If they disagree this raises, naming them.
+    """
+    found = []
     for directory, dirs, files in os.walk(root / 'artifacts'):
         dirs[:] = [d for d in dirs if not any(part in d for part in NEVER_READ_PARTS)]
         for name in files:
@@ -87,10 +100,15 @@ def latest_freeze(root=ROOT):
                 continue
             if isinstance(value, dict) and value.get('schema_version') == 'faultlab-gate-freeze/v1' \
                     and isinstance(value.get('fingerprints'), dict):
-                mtime = path.stat().st_mtime
-                if best is None or mtime > best[0]:
-                    best = (mtime, path, value)
-    return (best[1], best[2]) if best else (None, None)
+                found.append((freeze_date(path.relative_to(root / 'artifacts')), path, value))
+    if not found:
+        return None, None
+    newest = max(date for date, _, _ in found)
+    tied = sorted(((path, value) for date, path, value in found if date == newest), key=lambda item: item[0])
+    if len({tuple(value['fingerprints'].get(name) for name in ORDER_IDENTITIES) for _, value in tied}) > 1:
+        names = ', '.join(str(path.relative_to(root)) for path, _ in tied)
+        raise RuntimeError(f'The newest freezes ({newest or "undated"}) disagree on the order identities: {names}')
+    return tied[0]
 
 
 def listing_check(root=ROOT):
