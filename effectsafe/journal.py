@@ -92,7 +92,8 @@ class Journal:
             try:
                 row = self._db.execute("SELECT * FROM operations WHERE operation_id=?", (intent.operation_id,)).fetchone()
                 if row is not None:
-                    if row["contract"] != contract.model_dump_json():
+                    # Compared as promises, not as text: the order a set is written in differs from process to process.
+                    if ToolContract.model_validate_json(row["contract"]) != contract:
                         raise JournalError("An operation's tool contract cannot change")
                     if row["original_bytes"] != original:
                         state = OperationState.model_validate_json(row["state"])
