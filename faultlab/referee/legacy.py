@@ -7,11 +7,21 @@ shown, the world's decision and horizon snapshots, the kernel's fault records, u
 reads the checker; it calls it, and it refuses to use a checker whose digest is not the one the
 plan pinned. The only module in ``faultlab`` that imports the legacy ``app`` package, lazily and
 on purpose, so the dependency is visible in one place.
+
+An installed ``faultlab`` has no ``backend/``. Its wheel carries byte-for-byte copies of the checker and
+the two contract files it needs, under the private package ``_orders_checks`` (see ``pyproject.toml``).
+The copied checker still says ``import app...``; here, and for that one module only, the name means the
+private package. A package called ``app`` in the user's own project is neither used nor touched.
 """
 
 from __future__ import annotations
 
+import builtins
+from importlib import import_module
+from importlib.util import find_spec, module_from_spec
 from pathlib import Path
+import sys
+from threading import RLock
 from typing import Any
 
 from faultlab.core.canonical import canonical_json
@@ -21,15 +31,52 @@ from faultlab.evidence.models import Finding, TrialEnvelope
 from faultlab.lab.worker import ScoringContext, Verdict
 
 PACK_ID = "orders.upgrade_then_confirm/v1"
+PACKAGED = "faultlab.referee._orders_checks"         # exists in an installed package only, never in the repository
+_packaged_lock = RLock()
+
+
+def _import_for_packaged_checker(name, globals=None, locals=None, fromlist=(), level=0):
+    """``__import__`` as the copied checker sees it: ``app`` is the private package, every other name is itself."""
+    if level or name.split(".")[0] != "app":
+        return builtins.__import__(name, globals, locals, fromlist, level)
+    module = import_module(PACKAGED + name.removeprefix("app"))
+    if not fromlist:                                  # ``import app.x`` binds the top package, not ``app.x``
+        return sys.modules[PACKAGED]
+    return builtins.__import__(module.__name__, globals, locals, fromlist, 0)
+
+
+def _packaged():
+    """The contracts and the checker copied into the wheel. Never falls back to another ``app``."""
+    name = f"{PACKAGED}.referee.checks"
+    with _packaged_lock:
+        try:
+            models = import_module(f"{PACKAGED}.contracts.models")
+            if name not in sys.modules:
+                spec = find_spec(name)
+                if spec is None:
+                    raise ImportError("the checker is missing from the package")
+                checks = module_from_spec(spec)
+                # The import statement looks ``__import__`` up in the module's own builtins, so this reaches no other module.
+                checks.__dict__["__builtins__"] = {**vars(builtins), "__import__": _import_for_packaged_checker}
+                sys.modules[name] = checks
+                try:
+                    spec.loader.exec_module(checks)
+                except BaseException:
+                    del sys.modules[name]
+                    raise
+        except ImportError as error:
+            raise IntegrityError(f"The packaged orders checks cannot be loaded: {error}") from error
+        return models, sys.modules[name]
 
 
 def _legacy():
+    if find_spec(PACKAGED) is not None:
+        return _packaged()
     try:
         from app.contracts import models
         from app.referee import checks
     except ImportError:
         # Running from the repository (python -m faultlab): the legacy package lives under backend/.
-        import sys
         backend = Path(__file__).resolve().parents[2] / "backend"
         if not (backend / "app" / "referee").is_dir():
             raise IntegrityError("The legacy orders referee is unavailable: no backend/app beside this package") from None
