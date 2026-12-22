@@ -38,6 +38,27 @@ never imports `faultlab` (the lab imports it). It is the legacy broker
   It never rewrites a label, a `write` gate ignores it, and a missing label never passes
   ([VIOLATION_GAP_DESIGN_2026-10-25.md](../VIOLATION_GAP_DESIGN_2026-10-25.md), option B.1).
 
+## A provider's own words
+
+`SUCCEEDED` and `FAILED` mean what they say. If a provider ends an operation with other words, the contract says what each
+one means:
+
+```python
+ToolContract(name="charge", kind="write", identity_scope="client_key", mismatch_behavior="replay",
+             terminal_states=frozenset({"PAID", "DECLINED"}),
+             success_states=frozenset({"PAID"}), failure_states=frozenset({"DECLINED"}))
+```
+
+- Creating a contract is **refused** when a terminal word has no declared meaning, when a word is declared as both, or when a
+  success or failure word is missing from `terminal_states`. The rest of the words are never assumed to be failures.
+- Words are matched exactly, including upper and lower case. A word the contract does not list settles nothing: after a
+  dispatch the outcome stays `UNKNOWN`, and from a status read it is only recorded.
+- The two new fields appear in a contract's JSON only when they differ from the standard words, so task fingerprints and
+  stored contracts made before them are unchanged.
+- **Old files.** A version before this one recorded every word except `SUCCEEDED` as `FAILED`. Such an operation stays readable
+  with the outcome that was recorded then, which may be wrong: check `deliveries()` and `observations()` for the word itself.
+  The word settles nothing any more, and the contract of that operation cannot be replaced by one that declares it.
+
 ## Long operations
 
 An operation may have any number of attempts, deliveries and status checks (tested with 5,000 checks). Each event costs the
@@ -59,6 +80,7 @@ dependent write without a receipt, the step budget, and `require_label` (blocks 
 only when its condition holds, never on a write gate; shape errors refused).
 
 `backend/tests/v2/test_effectsafe_long_operations.py`: thousands of checks, resends and reads, and a locked file.
+`backend/tests/v2/test_effectsafe_terminal_words.py`: declared, undeclared and contradictory words; unchanged fingerprints.
 `backend/tests/v2/test_effectsafe_journal_files.py`: a journal file written by the version at `0689c4c` opens, accepts the same
 contract and continues. Contracts are compared as promises, not as text, because the order a set of words is written in changes
 from process to process.

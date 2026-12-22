@@ -24,7 +24,7 @@ import sqlite3
 from threading import RLock
 from uuid import uuid4
 
-from effectsafe.contract import ToolContract
+from effectsafe.contract import STORED, ToolContract
 from effectsafe.intent import Intent, derive_key, digest
 from effectsafe.outcome import NOT_STARTED, Evidence, OperationState, reconcile
 
@@ -40,6 +40,15 @@ class UnsafeResend(JournalError):
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _stored_contract(row) -> ToolContract:
+    return ToolContract.model_validate_json(row["contract"], context=STORED)
+
+
+def _reconcile(state: OperationState, evidence: Evidence, contract: ToolContract) -> OperationState:
+    return reconcile(state, evidence, terminal_states=contract.terminal_states, pending_states=contract.pending_states,
+                     success_states=contract.success_states, failure_states=contract.failure_states)
 
 
 class Journal:
@@ -93,7 +102,7 @@ class Journal:
                 row = self._db.execute("SELECT * FROM operations WHERE operation_id=?", (intent.operation_id,)).fetchone()
                 if row is not None:
                     # Compared as promises, not as text: the order a set is written in differs from process to process.
-                    if ToolContract.model_validate_json(row["contract"]) != contract:
+                    if _stored_contract(row) != contract:
                         raise JournalError("An operation's tool contract cannot change")
                     if row["original_bytes"] != original:
                         state = OperationState.model_validate_json(row["state"])
@@ -121,7 +130,7 @@ class Journal:
 
     def _operation(self, row) -> dict:
         state = OperationState.model_validate_json(row["state"])
-        contract = ToolContract.model_validate_json(row["contract"])
+        contract = _stored_contract(row)
         return {"operation_id": row["operation_id"], "action": row["action"], "scope": row["scope"],
                 "intent_hash": row["intent_hash"], "key": row["key"], "original_bytes": row["original_bytes"],
                 "contract": contract, "state": state}
@@ -185,7 +194,7 @@ class Journal:
                         state.in_flight -= 1
                     if evidence.error_code and evidence.error_code in contract.errors_proving_no_effect and not evidence.proves_no_effect:
                         evidence = evidence.model_copy(update={"proves_no_effect": True})
-                    state = reconcile(state, evidence, terminal_states=contract.terminal_states, pending_states=contract.pending_states)
+                    state = _reconcile(state, evidence, contract)
                 else:
                     state.last_status = evidence.status
                     state.note(f"read:{evidence.transport}:{evidence.status or evidence.error_code or ''}")
@@ -212,8 +221,9 @@ class Journal:
                 contract, state = operation["contract"], operation["state"]
                 if contract.kind != "write":
                     raise JournalError("Only a write has an outcome a status read can report")
-                if evidence.transport == "ok" and evidence.status in (contract.terminal_states | contract.pending_states):
-                    state = reconcile(state, evidence, terminal_states=contract.terminal_states, pending_states=contract.pending_states)
+                known = (contract.terminal_states - contract.undeclared_terminal_states) | contract.pending_states
+                if evidence.transport == "ok" and evidence.status in known:
+                    state = _reconcile(state, evidence, contract)
                 else:
                     state.note(f"observed:{evidence.transport}:{evidence.status or evidence.error_code or ''}")
                 self._db.execute("INSERT INTO observations VALUES (?,?,?,?,?)",

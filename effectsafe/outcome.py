@@ -61,8 +61,13 @@ class OperationState(BaseModel):
 
 
 def reconcile(state: OperationState, evidence: Evidence, *, terminal_states: frozenset[str] = frozenset({"SUCCEEDED", "FAILED"}),
-              pending_states: frozenset[str] = frozenset({"PENDING"})) -> OperationState:
-    """Fold one attempt's evidence into the operation's outcome; monotonic on the lattice."""
+              pending_states: frozenset[str] = frozenset({"PENDING"}), success_states: frozenset[str] = frozenset({"SUCCEEDED"}),
+              failure_states: frozenset[str] = frozenset({"FAILED"})) -> OperationState:
+    """Fold one attempt's evidence into the operation's outcome; monotonic on the lattice.
+
+    A terminal word settles the operation only as what it was declared to mean (``success_states``, ``failure_states``);
+    one without a meaning is an unknown word, never a guess.
+    """
     if state.outcome == CONFLICT:
         state.note(f"ignored:{evidence.transport}:{evidence.status}")
         return state
@@ -73,8 +78,8 @@ def reconcile(state: OperationState, evidence: Evidence, *, terminal_states: fro
             state.outcome = UNKNOWN
         state.note(f"{evidence.transport}:{evidence.error_code or ''}")
         return state
-    if evidence.status in terminal_states:
-        terminal = SUCCEEDED if evidence.status == "SUCCEEDED" else FAILED
+    if evidence.status in terminal_states and evidence.status in success_states | failure_states:
+        terminal = SUCCEEDED if evidence.status in success_states else FAILED
         if state.outcome in (SUCCEEDED, FAILED) and state.outcome != terminal:
             state.outcome = CONFLICT
             state.note(f"conflict:{terminal}:{evidence.receipt_id}")
