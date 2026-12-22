@@ -119,8 +119,9 @@ class Task:
 class Bridge:
     """The one way from the agent's threads to the trial session. Everything named ``_on_lab`` runs on the lab's loop."""
 
-    def __init__(self, session: TrialSession, brief: TaskBrief, limits: dict):
+    def __init__(self, session: TrialSession, brief: TaskBrief, limits: dict, open_trials: set["Bridge"] = frozenset()):
         self.session, self.brief, self.limits = session, brief, limits
+        self.open_trials = open_trials                             # of the same agent, for work that comes back too late
         self.loop, self.lab_thread, self.process = asyncio.get_running_loop(), threading.get_ident(), os.getpid()
         self.ended: asyncio.Future = self.loop.create_future()     # (report, problem) from recordable, or why the trial stops here
         self.over: str | None = None                               # why no further call is taken
@@ -147,7 +148,12 @@ class Bridge:
     def _check_caller(self, name: Any, inputs: Any) -> None:
         """Refuse work that belongs to another trial. A thread the agent started itself carries no trial, and is let through."""
         caller = TRIAL.get()
-        if caller is None or caller is self or os.getpid() != self.process:
+        if os.getpid() != self.process:
+            return
+        if self.over is not None and (caller is None or caller.over is not None):      # old work with its old tools: TrialOver follows
+            for trial in list(self.open_trials):       # whoever waits for that work finds the reason in the record
+                trial._name_left_over(name, inputs)
+        if caller is None or caller is self:
             return
         if caller.over is None:                        # the agent kept a tool: its present trial ends here, with the reason
             caller.used_old_tool = True
@@ -155,11 +161,14 @@ class Bridge:
             caller.finish(None, agent_error(error, frames=traceback.extract_stack()))
             raise error
         if self.over is None:
-            try:
-                self.loop.call_soon_threadsafe(self._left_over_on_lab, name, inputs)
-            except RuntimeError:
-                pass
+            self._name_left_over(name, inputs)
             raise RuntimeError(LEFT_OVER)
+
+    def _name_left_over(self, name: Any, inputs: Any) -> None:
+        try:
+            self.loop.call_soon_threadsafe(self._left_over_on_lab, name, inputs)
+        except RuntimeError:                           # the run is over
+            pass
 
     def _wait(self, work) -> Any:
         if threading.get_ident() == self.lab_thread and os.getpid() == self.process:

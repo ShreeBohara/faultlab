@@ -439,6 +439,30 @@ def test_work_left_over_cannot_act_through_the_tools_of_the_next_trial(trials):
     assert [(item["tool"], item["error_code"]) for item in events(second, "call_refused")] == [("update_order", "EARLIER_TRIAL")]
 
 
+def test_a_lasting_tool_server_with_old_tools_is_named_in_the_trial_that_waits_for_it(trials):
+    kept = {}
+
+    async def serve(tools):
+        while True:
+            answer = await kept["queue"].get()
+            try:
+                answer.set_result(await tools[0].call_async())
+            except Exception as error:
+                answer.set_exception(error)
+
+    async def agent(task):
+        if not kept:
+            kept["queue"] = asyncio.Queue()
+            kept["server"] = asyncio.create_task(serve(task.tools))
+        answer = asyncio.get_running_loop().create_future()
+        kept["queue"].put_nowait(answer)
+        await answer
+        return REPORT
+    first, second = trials(agent, 2, wall=[60, 3])
+    assert healthy(first) and second.attempt.terminal_reason == "WALL_CAP_REACHED"
+    assert [(item["tool"], item["error_code"]) for item in events(second, "call_refused")] == [("get_order", "EARLIER_TRIAL")]
+
+
 def test_work_left_over_that_asks_the_program_to_exit_does_not_stop_the_next_trial(trials):
     count = []
 

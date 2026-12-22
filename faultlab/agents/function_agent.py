@@ -34,6 +34,7 @@ class FunctionAgent(BaseAdapter):
     def __init__(self, function: Callable, *, file_name: str, function_name: str, file_sha256: str, own_files: dict[str, str] | None = None,
                  settings: dict | None = None, model: str | None = None):
         self.function, self._digest, self._runners = function, file_sha256, Runners()
+        self._open: set[Bridge] = set()                # the trials of this agent that are running now
         self.own_files = dict(own_files or {})         # each file beside the agent's that its code imports, and its sha256
         weakref.finalize(self, self._runners.close).atexit = False
         identity = {"file_sha256": file_sha256, "own_files": self.own_files, "function": function_name, "settings": settings or {},
@@ -54,9 +55,10 @@ class FunctionAgent(BaseAdapter):
             raise ProtocolError(f"No task text is written for {session.pack.pack_id}")
         session.expect_reported_usage()
         limits = limits_for(session, brief)
-        bridge = Bridge(session, brief, limits)
+        bridge = Bridge(session, brief, limits, self._open)
         run = _Run(self.function, Task(brief, session.intent, limits, bridge), bridge)
         job, cut_off = Job(run.work), True             # cut off: ended by the lab, not by the agent
+        self._open.add(bridge)
         try:
             for note in await self._runners.start(job, (session.caps.wall_seconds or 60) / 10):
                 session.earlier_tasks_stopped(note) if note == TASKS_STOPPED else session.runner_replaced(note)
@@ -67,6 +69,7 @@ class FunctionAgent(BaseAdapter):
             session.agent_failed(error)
             raise
         finally:
+            self._open.discard(bridge)
             bridge.close("The trial has ended")
             run.stop(cut_off)
             self._runners.finished(job, cut_off)
