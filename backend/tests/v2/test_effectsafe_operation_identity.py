@@ -16,7 +16,7 @@ def intent(payload=None, action="pay", scope="account-1"):
 @pytest.mark.parametrize("contract", [PAY, HOLD])
 @pytest.mark.parametrize("other", OTHERS)
 def test_the_same_payload_for_another_action_or_resource_is_refused(contract, other):
-    with Journal() as journal:
+    with Journal(namespace="run") as journal:
         first = journal.prepare(intent(), contract)
         with pytest.raises(JournalError, match="action and scope cannot change"):
             journal.prepare(intent(**other), contract)
@@ -29,7 +29,7 @@ def test_the_same_payload_for_another_action_or_resource_is_refused(contract, ot
 
 @pytest.mark.parametrize("other", OTHERS)
 def test_new_bytes_after_a_refusal_that_proves_no_effect_are_still_for_the_same_action_and_resource(other):
-    with Journal() as journal:
+    with Journal(namespace="run") as journal:
         journal.prepare(intent(), PAY)
         attempt, _ = journal.dispatch("op-1")
         assert journal.deliver(attempt, Evidence(transport="ok", error_code="INVALID")).outcome == NOT_STARTED

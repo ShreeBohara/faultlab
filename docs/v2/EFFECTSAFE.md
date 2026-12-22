@@ -58,6 +58,15 @@ a timeout or a dropped connection can carry. The proof is about that one attempt
 
 A version before this one ignored the proof for `transport="error"`. An operation it left `UNKNOWN` for that reason stays `UNKNOWN`.
 
+## The namespace
+
+`Journal(path, namespace="invoices-2026-12")`: the namespace is required. The journal derives a key from the payload and the
+namespace, so the same payload gets the **same key in the same namespace**, in any file, and another key in another one.
+
+- For a retry that is right: the provider recognises the request.
+- For a second real payment it is wrong: the provider drops it and reports the first one's success. Use a new namespace for each
+  run that should act again, and the old one only to continue the same run.
+
 ## Declared, but not acted on
 
 The library stores these contract fields and never uses them to decide anything:
@@ -194,6 +203,7 @@ only when its condition holds, never on a write gate; shape errors refused).
 `backend/tests/v2/test_effectsafe_key_expiry.py`: the boundary, what counts as the first dispatch, clocks, shared and natural keys.
 `backend/tests/v2/test_effectsafe_acted_elsewhere.py`: a status read shows an operation this journal did not send.
 `backend/tests/v2/test_effectsafe_no_effect_proof.py`: proof that an attempt did nothing, for every transport, and when it can be given.
+`backend/tests/v2/test_effectsafe_opening.py`: what a journal needs to be opened, and which files it opens.
 `backend/tests/v2/test_effectsafe_journal_files.py`: a journal file written by the version at `0689c4c` opens, accepts the same
 contract and continues. Contracts are compared as promises, not as text, because the order a set of words is written in changes
 from process to process.

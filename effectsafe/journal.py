@@ -75,8 +75,15 @@ def _reconcile(state: OperationState, evidence: Evidence, contract: ToolContract
 
 
 class Journal:
-    def __init__(self, path=":memory:", *, namespace: str = "default", clock: Callable[[], datetime] = _utc_now):
-        """``clock`` returns the current time with its time zone; every record is stamped with it, in UTC."""
+    def __init__(self, path=":memory:", *, namespace: str, clock: Callable[[], datetime] = _utc_now):
+        """``namespace`` names the run the derived keys belong to: the same payload gets the same key within one namespace,
+        and another key in any other. Reopen a run with the namespace it had.
+
+        ``clock`` returns the current time with its time zone; every record is stamped with it, in UTC.
+        """
+        if not isinstance(namespace, str) or not namespace:
+            raise JournalError("A journal needs a namespace: non-empty text that names this run, because the same payload in the same "
+                               "namespace gets the same key, and a provider drops the second request with a key")
         self.namespace = namespace
         self._clock = clock
         # Every use of the connection holds this lock, reads included: threads that shared it without the lock got each

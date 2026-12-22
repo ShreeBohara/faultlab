@@ -41,7 +41,7 @@ def test_prepare_pins_the_bytes_and_refuses_a_change():
 
 
 def test_journal_before_wire_and_the_lattice_never_decays():
-    with Journal() as journal:
+    with Journal(namespace="run") as journal:
         journal.prepare(intent(), KEYED_WRITE)
         attempt, sent = journal.dispatch("op-1")
         state = journal.operation("op-1")["state"]
@@ -66,7 +66,7 @@ def test_journal_before_wire_and_the_lattice_never_decays():
 
 
 def test_a_non_idempotent_create_is_never_resent_while_its_effect_is_unknown():
-    with Journal() as journal:
+    with Journal(namespace="run") as journal:
         journal.prepare(intent("hold-1", "place_hold", room="12", nights=2), UNKEYED_CREATE)
         attempt, _ = journal.dispatch("hold-1")
         with pytest.raises(UnsafeResend):
@@ -76,7 +76,7 @@ def test_a_non_idempotent_create_is_never_resent_while_its_effect_is_unknown():
         with pytest.raises(UnsafeResend):
             journal.dispatch("hold-1")            # the provider may already hold the room
         # Only an error the contract says happens before admission makes the create attemptable again.
-        with Journal() as fresh:
+        with Journal(namespace="run") as fresh:
             fresh.prepare(intent("hold-2", "place_hold", room="12", nights=2), UNKEYED_CREATE)
             attempt, _ = fresh.dispatch("hold-2")
             state = fresh.deliver(attempt, Evidence(transport="ok", error_code="INVALID_ROOM"))
@@ -89,7 +89,7 @@ def test_a_non_idempotent_create_is_never_resent_while_its_effect_is_unknown():
 
 
 def test_reads_are_always_resendable_and_never_change_the_effect_state():
-    with Journal() as journal:
+    with Journal(namespace="run") as journal:
         journal.prepare(intent("read-1", "get_order"), READ)
         for status in ("ok", "ok", "error"):
             attempt, _ = journal.dispatch("read-1")
@@ -129,7 +129,7 @@ def test_rules_read_wait_and_block_a_dependent_write_until_a_receipt_exists():
         Rule(hook="before_dependent_write", operation="op-1", when="always", steps=(Step(op="require_receipt", operation="op-1"),)),
         Rule(hook="before_final_report", operation="op-1", when="terminal_failure", steps=(Step(op="report_terminal_failure", operation="op-1"),)),
     ))
-    with Journal() as journal:
+    with Journal(namespace="run") as journal:
         journal.prepare(intent(), KEYED_WRITE)
         journal.prepare(intent("op-1:status", "get_operation_status"), READ)
         attempt, _ = journal.dispatch("op-1")
@@ -144,7 +144,7 @@ def test_rules_read_wait_and_block_a_dependent_write_until_a_receipt_exists():
         assert not gate.blocked and gate.reasons == []
         with pytest.raises(ValueError, match="already invoked"):
             asyncio.run(interpreter.invoke("after_write", "proposal-1"))
-    with Journal() as journal:
+    with Journal(namespace="run") as journal:
         journal.prepare(intent(), KEYED_WRITE)
         attempt, _ = journal.dispatch("op-1")
         journal.deliver(attempt, Evidence(transport="timeout"))
@@ -164,7 +164,7 @@ def test_rules_read_wait_and_block_a_dependent_write_until_a_receipt_exists():
 
 def test_step_budget_bounds_every_hook():
     policy = RulePolicy(version="p2", rules=(Rule(hook="h", operation="op-1", steps=tuple(Step(op="wait", ticks=1) for _ in range(8))),))
-    with Journal() as journal:
+    with Journal(namespace="run") as journal:
         journal.prepare(intent(), KEYED_WRITE)
         interpreter = Interpreter(policy, journal, FakeExecutor(journal, []), step_budget=3)
         result = asyncio.run(interpreter.invoke("h", "p"))
@@ -183,10 +183,10 @@ def test_rule_shapes_are_validated():
 def test_concurrent_dispatches_of_an_unkeyed_write_admit_exactly_one(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     path = tmp_path / "journal.sqlite3"
-    with Journal(path) as journal:
+    with Journal(path, namespace="run") as journal:
         journal.prepare(intent("hold-1", "place_hold", room="7"), UNKEYED_CREATE)
     def attempt(_):
-        with Journal(path) as own:
+        with Journal(path, namespace="run") as own:
             try:
                 return own.dispatch("hold-1")[0]
             except UnsafeResend:
@@ -194,12 +194,12 @@ def test_concurrent_dispatches_of_an_unkeyed_write_admit_exactly_one(tmp_path):
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(attempt, range(16)))
     assert sum(result is not None for result in results) == 1
-    with Journal(path) as journal:
+    with Journal(path, namespace="run") as journal:
         assert journal.operation("hold-1")["state"].attempts == 1 and len(journal.attempts("hold-1")) == 1
 
 
 def test_an_attempt_delivers_once_and_a_contract_cannot_change():
-    with Journal() as journal:
+    with Journal(namespace="run") as journal:
         journal.prepare(intent(), KEYED_WRITE)
         attempt, _ = journal.dispatch("op-1")
         journal.deliver(attempt, Evidence(transport="ok", status="SUCCEEDED", receipt_id="r1"))
@@ -219,7 +219,7 @@ def test_require_label_blocks_only_at_the_report_gate_and_only_when_its_conditio
     policy = RulePolicy(version="labels", rules=(
         Rule(hook="before_final_report", operation="op-1", when="terminal_failure",
              steps=(Step(op="require_label", operation="op-1", claim="notification_outcome", expect=("NOT_REQUIRED",)),)),))
-    with Journal() as journal:
+    with Journal(namespace="run") as journal:
         journal.prepare(intent(), KEYED_WRITE)
         attempt, _ = journal.dispatch("op-1")
         journal.deliver(attempt, Evidence(transport="ok", status="FAILED", receipt_id="r-fail"))
@@ -236,7 +236,7 @@ def test_require_label_blocks_only_at_the_report_gate_and_only_when_its_conditio
         assert silent.blocked                                         # a missing label never passes
         write = asyncio.run(interpreter.invoke("before_final_report", "p4", gate="write", labels={"notification_outcome": "NOT_STARTED"}))
         assert not write.blocked and write.reasons == []              # a write gate ignores label requirements
-    with Journal() as journal:                                        # no terminal failure: the rule does not fire
+    with Journal(namespace="run") as journal:                                        # no terminal failure: the rule does not fire
         journal.prepare(intent(), KEYED_WRITE)
         attempt, _ = journal.dispatch("op-1")
         journal.deliver(attempt, Evidence(transport="ok", status="SUCCEEDED", receipt_id="r1"))

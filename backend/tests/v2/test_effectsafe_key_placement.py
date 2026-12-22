@@ -31,7 +31,7 @@ def test_contracts_without_a_client_key_need_no_placement():
 
 @pytest.mark.parametrize("placement", ["header", "directive"])
 def test_plain_dispatch_refuses_a_key_that_is_not_in_the_bytes_and_names_the_method_that_returns_it(placement):
-    with Journal() as journal:
+    with Journal(namespace="run") as journal:
         key = journal.prepare(intent(), contract(placement))["key"]
         with pytest.raises(JournalError, match=f"{placement}.*dispatch_with_key"):
             journal.dispatch("op-1")
@@ -49,7 +49,7 @@ def test_plain_dispatch_refuses_a_key_that_is_not_in_the_bytes_and_names_the_met
 def test_plain_dispatch_still_returns_two_values_when_the_bytes_are_all_there_is_to_send():
     for keyed in (contract("field"), contract("natural", identity_scope="natural_key"), contract(None, identity_scope="none"),
                   ToolContract(name="get", kind="read")):
-        with Journal() as journal:
+        with Journal(namespace="run") as journal:
             operation = journal.prepare(intent(), keyed)
             attempt_id, sent = journal.dispatch("op-1")
             assert sent == operation["original_bytes"] and journal.attempts("op-1")[0]["attempt_id"] == attempt_id
@@ -57,16 +57,16 @@ def test_plain_dispatch_still_returns_two_values_when_the_bytes_are_all_there_is
 
 
 def test_dispatch_with_key_works_for_every_operation_and_keeps_every_other_refusal():
-    with Journal() as journal:
+    with Journal(namespace="run") as journal:
         operation = journal.prepare(intent(), contract("field"))
         sent = journal.dispatch_with_key("op-1")
         assert (sent.original_bytes, sent.key, sent.key_placement) == (operation["original_bytes"], operation["key"], "field")
-    with Journal() as journal:
+    with Journal(namespace="run") as journal:
         journal.prepare(intent(), contract(None, identity_scope="none"))
         assert journal.dispatch_with_key("op-1").key is None
         with pytest.raises(UnsafeResend):
             journal.dispatch_with_key("op-1")
-    with Journal() as journal:
+    with Journal(namespace="run") as journal:
         journal.prepare(intent(), contract("header", key_retention_seconds=0))
         journal.dispatch_with_key("op-1")
         with pytest.raises(UnsafeResend, match="may have forgotten"):

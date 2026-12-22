@@ -21,7 +21,7 @@ def stored_state(journal, operation_id="op-1"):
 
 def test_thousands_of_status_checks_leave_the_operation_usable_and_every_check_on_record(tmp_path):
     path = tmp_path / "journal.sqlite3"
-    with Journal(path) as journal:
+    with Journal(path, namespace="run") as journal:
         journal.prepare(intent(), CHARGE)
         attempt, _ = journal.dispatch("op-1")
         journal.deliver(attempt, Evidence(transport="ok", status="PENDING"))
@@ -31,7 +31,7 @@ def test_thousands_of_status_checks_leave_the_operation_usable_and_every_check_o
             if check == 999:
                 size = len(stored_state(journal))
         assert len(stored_state(journal)) == size         # each event costs the same however long the operation has run
-    with Journal(path) as journal:                         # still readable, resendable and settleable after a restart
+    with Journal(path, namespace="run") as journal:                         # still readable, resendable and settleable after a restart
         assert journal.operation("op-1")["state"].outcome == PENDING and len(journal.operations()) == 1
         assert [o["evidence"]["receipt_id"] for o in journal.observations("op-1")] == [f"check-{n}" for n in range(MANY)]
         attempt, _ = journal.dispatch("op-1")
@@ -41,7 +41,7 @@ def test_thousands_of_status_checks_leave_the_operation_usable_and_every_check_o
 
 
 def test_thousands_of_resends_and_reads_are_counted_in_full():
-    with Journal() as journal:
+    with Journal(namespace="run") as journal:
         journal.prepare(intent(), CHARGE)
         journal.prepare(intent("read-1", "get_charge"), READ)
         for number in range(400):
@@ -60,14 +60,14 @@ def test_thousands_of_resends_and_reads_are_counted_in_full():
 def test_an_operation_the_old_limit_locked_opens_and_settles_again(tmp_path):
     # What 0689c4c left behind: it appended a 257th entry, stored it, and then refused to read it.
     path = tmp_path / "locked.sqlite3"
-    with Journal(path) as journal:
+    with Journal(path, namespace="run") as journal:
         journal.prepare(intent(), CHARGE)
         attempt, _ = journal.dispatch("op-1")
         journal.deliver(attempt, Evidence(transport="ok", status="PENDING"))
         locked = json.loads(stored_state(journal))
         locked["history"] += ["pending"] * (257 - len(locked["history"]))
         journal._db.execute("UPDATE operations SET state=? WHERE operation_id='op-1'", (json.dumps(locked),))
-    with Journal(path) as journal:
+    with Journal(path, namespace="run") as journal:
         assert journal.prepare(intent(), CHARGE)["state"].outcome == PENDING and len(journal.operations()) == 1
         attempt, _ = journal.dispatch("op-1")
         assert journal.deliver(attempt, Evidence(transport="ok", status="SUCCEEDED", receipt_id="r-1")).outcome == SUCCEEDED

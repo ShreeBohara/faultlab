@@ -68,7 +68,7 @@ def test_an_old_operation_whose_words_were_never_declared_stays_readable_and_is_
 @pytest.mark.parametrize("seconds, allowed", [(3599, True), (3600, False)])
 def test_a_key_an_earlier_version_sent_expires_counting_from_that_dispatch(old_file, seconds, allowed):
     contract = ToolContract(**{**CHARGE.model_dump(), "key_retention_seconds": 3600})
-    with Journal(old_file) as journal:
+    with Journal(old_file, namespace="run") as journal:
         sent = datetime.fromisoformat(journal.attempts("expiring")[0]["dispatched_at"])
     with Journal(old_file, namespace="run", clock=lambda: sent + timedelta(seconds=seconds)) as journal:
         journal.prepare(charge("expiring"), contract)
@@ -81,7 +81,7 @@ def test_a_key_an_earlier_version_sent_expires_counting_from_that_dispatch(old_f
 
 def test_a_file_that_cannot_be_written_can_still_be_read(old_file):
     old_file.chmod(0o444)
-    with Journal(old_file) as journal:
+    with Journal(old_file, namespace="run") as journal:
         assert {o["operation_id"]: o["state"].attempts for o in journal.operations()} == {"lost": 1, "expiring": 1, "words": 1}
         assert len(journal.attempts("lost")) == len(journal.deliveries("lost")) == 1
 

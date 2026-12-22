@@ -20,12 +20,12 @@ def intent(operation_id="op-1"):
 @pytest.mark.parametrize("word, outcome", [("PAID", SUCCEEDED), ("COMPLETED", SUCCEEDED), ("DECLINED", FAILED)])
 def test_a_declared_word_is_recorded_with_its_declared_meaning(tmp_path, word, outcome):
     path = tmp_path / "journal.sqlite3"
-    with Journal(path) as journal:
+    with Journal(path, namespace="run") as journal:
         journal.prepare(intent(), ToolContract(**BASE, **WORDS))
         attempt, _ = journal.dispatch("op-1")
         journal.deliver(attempt, Evidence(transport="timeout"))
         assert journal.observe("op-1", Evidence(transport="ok", status=word, receipt_id="r-1")).outcome == outcome
-    with Journal(path) as journal:                        # the declaration is stored with the operation
+    with Journal(path, namespace="run") as journal:                        # the declaration is stored with the operation
         operation = journal.prepare(intent(), ToolContract(**BASE, **WORDS))
         assert operation["contract"] == ToolContract(**BASE, **WORDS) and operation["state"].outcome == outcome
         attempt, _ = journal.dispatch("op-1")
@@ -34,7 +34,7 @@ def test_a_declared_word_is_recorded_with_its_declared_meaning(tmp_path, word, o
 
 
 def test_two_success_words_agree_with_each_other():
-    with Journal() as journal:
+    with Journal(namespace="run") as journal:
         journal.prepare(intent(), ToolContract(**BASE, **WORDS))
         attempt, _ = journal.dispatch("op-1")
         journal.deliver(attempt, Evidence(transport="ok", status="COMPLETED", receipt_id="r-1"))
