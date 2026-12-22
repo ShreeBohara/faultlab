@@ -1,11 +1,12 @@
 """effectsafe journal files: a file an earlier version wrote, or another process, opens, accepts its contract and continues."""
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
 import sqlite3
 
 import pytest
 
-from effectsafe import FAILED, SUCCEEDED, UNKNOWN, Evidence, Intent, Journal, JournalError, ToolContract
+from effectsafe import FAILED, SUCCEEDED, UNKNOWN, Evidence, Intent, Journal, JournalError, ToolContract, UnsafeResend
 
 OLD_FILE = Path(__file__).with_name("effectsafe_journal_0689c4c.sql")
 CHARGE = ToolContract(name="charge", kind="write", identity_scope="client_key", key_placement="header", mismatch_behavior="replay")
@@ -62,3 +63,24 @@ def test_an_old_operation_whose_words_were_never_declared_stays_readable_and_is_
         attempt, _ = journal.dispatch("words")
         assert journal.deliver(attempt, Evidence(transport="ok", status="PAID")).outcome == UNKNOWN
         assert journal.observe("words", Evidence(transport="ok", status="PAID")).unresolved == 2     # a status read adds no attempt
+
+
+@pytest.mark.parametrize("seconds, allowed", [(3599, True), (3600, False)])
+def test_a_key_an_earlier_version_sent_expires_counting_from_that_dispatch(old_file, seconds, allowed):
+    contract = ToolContract(**{**CHARGE.model_dump(), "key_retention_seconds": 3600})
+    with Journal(old_file) as journal:
+        sent = datetime.fromisoformat(journal.attempts("expiring")[0]["dispatched_at"])
+    with Journal(old_file, namespace="run", clock=lambda: sent + timedelta(seconds=seconds)) as journal:
+        journal.prepare(charge("expiring"), contract)
+        if allowed:
+            journal.dispatch("expiring")
+        else:
+            with pytest.raises(UnsafeResend, match="may have forgotten"):
+                journal.dispatch("expiring")
+
+
+def test_a_file_that_cannot_be_written_can_still_be_read(old_file):
+    old_file.chmod(0o444)
+    with Journal(old_file) as journal:
+        assert {o["operation_id"]: o["state"].attempts for o in journal.operations()} == {"lost": 1, "expiring": 1, "words": 1}
+        assert len(journal.attempts("lost")) == len(journal.deliveries("lost")) == 1

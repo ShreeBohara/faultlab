@@ -23,8 +23,8 @@ never imports `faultlab` (the lab imports it). It is the legacy broker
   the write it reports on (only a pending or terminal state word moves the outcome, so a status
   read can never invent an attempt). A resend is only ever the pinned bytes, and a write
   the provider cannot recognise (`identity_scope == "none"`) is refused while any attempt's
-  effect is unknown (`UnsafeResend`). That one refusal is how a duplicate hold or payment is
-  prevented.
+  effect is unknown (`UnsafeResend`). That refusal, and the same one for a key the provider may have
+  forgotten (below), is how a duplicate hold or payment is prevented.
 - **`outcome`**: the lattice `NOT_STARTED → UNKNOWN → PENDING → SUCCEEDED | FAILED`, plus
   `CONFLICT` for contradicting terminals. `UNKNOWN` and `PENDING` never decay to `NOT_STARTED`; a
   terminal never reverts; only an error the contract says happens before admission returns a
@@ -59,6 +59,45 @@ ToolContract(name="charge", kind="write", identity_scope="client_key", mismatch_
   with the outcome that was recorded then, which may be wrong: check `deliveries()` and `observations()` for the word itself.
   The word settles nothing any more, and the contract of that operation cannot be replaced by one that declares it.
 
+## Key lifetimes
+
+A provider remembers an idempotency key for a limited time. After that, the same request creates a second effect. Declare the
+time as `key_retention_seconds`, and `dispatch` raises `UnsafeResend` when both are true:
+
+1. **An earlier attempt may have acted:** the outcome is anything but `NOT_STARTED`. If every attempt was refused with an error
+   that proves no effect, the operation may still be sent, however old its key is.
+2. **The key may have expired.**
+
+A refusal records no attempt and changes nothing. The operation can still be settled: check its status with the provider and
+pass the answer to `observe`.
+
+| Question | Answer |
+|---|---|
+| Counted from when? | The first `dispatch` of that key for that tool: not `prepare`, and not the latest attempt. If two operations share a key, from whichever sent it first. New bytes with a new key start a new lifetime. |
+| The exact boundary? | A resend is allowed while its age is **less than** the lifetime, and refused from exactly the lifetime on. `0` means a resend that could act twice is never allowed. |
+| No lifetime declared (`None`)? | The age is **not checked**, as before: a keyed write may be resent at any time. This means "not declared", not "kept forever", so declare the lifetime whenever the provider documents one. |
+| The clock jumped backwards? | If the clock reads earlier than the last record of this operation or key, the age is unknown and the resend is refused until the clock has caught up. A tiny correction can cause one refusal; try again a moment later. |
+| No record of the first send? | Refused, when a status read showed that the operation exists but this journal never sent it. |
+| A natural key? | The same rule, counted from the first attempt of the operation. The journal does not know the key itself, so it cannot see that another operation used it. |
+
+What it cannot do:
+- **It cannot see the request travel.** The check happens in `dispatch`; a slow request can reach the provider later. Declare a
+  lifetime shorter than the provider's by at least your longest request time.
+- **It cannot see all clock errors.** If the clock was set back while nothing was being recorded and has since passed the last
+  record, the key looks younger than it is. Keep the machine's clock synchronised.
+- **It cannot record "the provider never received this".** If a status check says so after the key has expired, the operation
+  stays `UNKNOWN`. Decide yourself, and send it again as a new operation.
+- **It does not judge a new operation.** The first `dispatch` of a new `operation_id` is not a resend, even when its key was used
+  before (the same payload in the same namespace gives the same key). After the key has expired it is a new effect. To repeat an
+  action on purpose, such as a weekly payment, use a new namespace for each run: with an old shared key, a lost reply is never
+  resent.
+
+For tests, `Journal(..., clock=...)` takes a function that returns the current time with its time zone. The journal stamps every
+record with it, in UTC.
+
+A file from an earlier version gains one table (`key_uses`, which key each attempt carried) and four indexes when it is first
+opened. Attempts it already holds count from their recorded times. A file that cannot be written can still be read.
+
 ## Long operations
 
 An operation may have any number of attempts, deliveries and status checks (tested with 5,000 checks). Each event costs the
@@ -81,6 +120,7 @@ only when its condition holds, never on a write gate; shape errors refused).
 
 `backend/tests/v2/test_effectsafe_long_operations.py`: thousands of checks, resends and reads, and a locked file.
 `backend/tests/v2/test_effectsafe_terminal_words.py`: declared, undeclared and contradictory words; unchanged fingerprints.
+`backend/tests/v2/test_effectsafe_key_expiry.py`: the boundary, what counts as the first dispatch, clocks, shared and natural keys.
 `backend/tests/v2/test_effectsafe_journal_files.py`: a journal file written by the version at `0689c4c` opens, accepts the same
 contract and continues. Contracts are compared as promises, not as text, because the order a set of words is written in changes
 from process to process.

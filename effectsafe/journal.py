@@ -11,11 +11,15 @@ legacy broker and made task-agnostic:
 * a resend is only ever the pinned bytes; and when the tool contract gives the provider no way to
   recognise the same operation (``identity_scope == "none"``), a resend while any attempt's
   effect is unknown is refused as ``UnsafeResend``: that is how a duplicate effect is prevented
-  on a non-idempotent create.
+  on a non-idempotent create;
+* when the contract says how long the provider remembers a key (``key_retention_seconds``), a resend
+  that could act twice is refused in the same way once that time has passed since the key was first
+  dispatched, or when the journal's clock cannot show that it has not.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import closing
 from datetime import datetime, timezone
 import json
@@ -34,12 +38,12 @@ class JournalError(ValueError):
 
 
 class UnsafeResend(JournalError):
-    """Re-sending could create a second effect: the provider cannot recognise the operation and an
-    earlier attempt's effect is unknown."""
+    """Re-sending could create a second effect: the provider cannot recognise the operation, or may have
+    forgotten its key, and an earlier attempt may have acted."""
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def _stored_contract(row) -> ToolContract:
@@ -52,8 +56,10 @@ def _reconcile(state: OperationState, evidence: Evidence, contract: ToolContract
 
 
 class Journal:
-    def __init__(self, path=":memory:", *, namespace: str = "default"):
+    def __init__(self, path=":memory:", *, namespace: str = "default", clock: Callable[[], datetime] = _utc_now):
+        """``clock`` returns the current time with its time zone; every record is stamped with it, in UTC."""
         self.namespace = namespace
+        self._clock = clock
         self._lock = RLock()      # one writer per journal object; BEGIN IMMEDIATE serializes across processes
         self._memory = str(path) == ":memory:"
         if not self._memory:
@@ -71,10 +77,34 @@ class Journal:
             CREATE TABLE IF NOT EXISTS observations(observation_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL,
                 source_attempt_id TEXT, evidence TEXT NOT NULL, received_at TEXT NOT NULL);
         """)
-        for table in ("attempts", "deliveries", "observations"):
+        self._append_only("attempts", "deliveries", "observations")
+        try:
+            # Added after the first files were written: which key each attempt carried (an operation's key can change with
+            # its bytes), and indexes for the lookups a resend makes.
+            self._db.executescript("""
+                CREATE TABLE IF NOT EXISTS key_uses(attempt_id TEXT PRIMARY KEY, action TEXT NOT NULL, key TEXT NOT NULL,
+                    dispatched_at TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS key_uses_by_key ON key_uses(action, key, dispatched_at);
+                CREATE INDEX IF NOT EXISTS operations_by_key ON operations(key);
+                CREATE INDEX IF NOT EXISTS attempts_by_operation ON attempts(operation_id);
+                CREATE INDEX IF NOT EXISTS observations_by_operation ON observations(operation_id);
+            """)
+            self._append_only("key_uses")
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_READONLY:
+                raise                                  # an older file that cannot be written can still be read
+
+    def _append_only(self, *tables: str) -> None:
+        for table in tables:
             for action in ("UPDATE", "DELETE"):
                 self._db.execute(f"CREATE TRIGGER IF NOT EXISTS no_{action.lower()}_{table} BEFORE {action} ON {table} "
                                  "BEGIN SELECT RAISE(ABORT,'append-only journal'); END")
+
+    def _now(self) -> datetime:
+        now = self._clock()
+        if now.utcoffset() is None:
+            raise JournalError("The journal's clock must return a time with its time zone")
+        return now.astimezone(timezone.utc)
 
     def close(self) -> None:
         self._db.close()
@@ -117,7 +147,7 @@ class Journal:
                     return self._operation(row)
                 self._db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?)",
                                  (intent.operation_id, intent.action, intent.scope, intent.intent_hash, key, original,
-                                  contract.model_dump_json(), OperationState().model_dump_json(), _now()))
+                                  contract.model_dump_json(), OperationState().model_dump_json(), self._now().isoformat()))
                 return self.operation(intent.operation_id)
             finally:
                 self._db.execute("COMMIT") if self._db.in_transaction else None
@@ -144,7 +174,8 @@ class Journal:
         """Journal an attempt and return ``(attempt_id, exact_bytes)``; the caller sends exactly those bytes.
 
         A second attempt of a write the provider cannot recognise is refused while an earlier
-        attempt's effect is unknown; a read, or a keyed write, may always be resent.
+        attempt's effect is unknown. A keyed write may be resent, but once the provider may have
+        forgotten its key only if no earlier attempt can have acted. A read may always be resent.
         """
         with self._lock:
             # The safety check and the attempt record are one transaction: two concurrent dispatches of a
@@ -158,6 +189,10 @@ class Journal:
                                        f"and the provider cannot recognise a resend (outcome {state.outcome})")
                 if contract.kind == "write" and state.outcome in ("SUCCEEDED", "FAILED", "CONFLICT") and not contract.resend_is_identity_safe:
                     raise UnsafeResend(f"{operation['action']} on {operation['scope']} already reached {state.outcome}")
+                now = self._now()                      # read inside the transaction: waiting for another writer takes time too
+                if contract.kind == "write" and contract.resend_is_identity_safe and contract.key_retention_seconds is not None \
+                        and (state.effect_possibly_pending or state.outcome != NOT_STARTED):
+                    self._require_live_key(operation, now)
                 seq = state.attempts + 1
                 attempt_id = f"attempt-{uuid4().hex}"
                 state.attempts = seq
@@ -168,7 +203,10 @@ class Journal:
                         state.outcome = "UNKNOWN"
                     state.note("dispatched")
                 self._db.execute("INSERT INTO attempts VALUES (?,?,?,?,?)",
-                                 (attempt_id, operation_id, seq, digest(operation["original_bytes"]), _now()))
+                                 (attempt_id, operation_id, seq, digest(operation["original_bytes"]), now.isoformat()))
+                if operation["key"] is not None:
+                    self._db.execute("INSERT INTO key_uses VALUES (?,?,?,?)",
+                                     (attempt_id, operation["action"], operation["key"], now.isoformat()))
                 self._db.execute("UPDATE operations SET state=? WHERE operation_id=?", (state.model_dump_json(), operation_id))
                 self._db.execute("COMMIT")
                 return attempt_id, operation["original_bytes"]
@@ -176,6 +214,36 @@ class Journal:
                 if self._db.in_transaction:
                     self._db.execute("ROLLBACK")
                 raise
+
+    def _require_live_key(self, operation: dict, now: datetime) -> None:
+        """Refuse a resend that could act twice unless the provider must still remember the operation's key."""
+        operation_id, action, key = operation["operation_id"], operation["action"], operation["key"]
+        if key is None:                                # a natural key: known to the provider, not to the journal
+            first = self._db.execute("SELECT MIN(dispatched_at) FROM attempts WHERE operation_id=?", (operation_id,)).fetchone()[0]
+        else:
+            # The second half finds attempts recorded before key_uses existed, by the key their operation has now.
+            first = self._db.execute("""SELECT MIN(at) FROM (
+                SELECT dispatched_at AS at FROM key_uses WHERE action=:action AND key=:key
+                UNION ALL SELECT a.dispatched_at FROM operations o JOIN attempts a ON a.operation_id=o.operation_id
+                    WHERE o.action=:action AND o.key=:key AND NOT EXISTS (SELECT 1 FROM key_uses k WHERE k.attempt_id=a.attempt_id))""",
+                                     {"action": action, "key": key}).fetchone()[0]
+        latest = self._db.execute("""SELECT MAX(at) FROM (
+            SELECT dispatched_at AS at FROM attempts WHERE operation_id=:id
+            UNION ALL SELECT dispatched_at FROM key_uses WHERE action=:action AND key=:key
+            UNION ALL SELECT d.received_at FROM attempts a JOIN deliveries d ON d.attempt_id=a.attempt_id WHERE a.operation_id=:id
+            UNION ALL SELECT received_at FROM observations WHERE operation_id=:id)""",
+                                  {"id": operation_id, "action": action, "key": key}).fetchone()[0]
+        lifetime = operation["contract"].key_retention_seconds
+        if first is None:
+            doubt = "there is no record of when its key was first sent"
+        elif now < datetime.fromisoformat(latest):
+            doubt = f"the clock went backwards (it reads {now.isoformat()}, the last record is from {latest}), so the age of its key is unknown"
+        elif (now - datetime.fromisoformat(first)).total_seconds() >= lifetime:
+            doubt = f"the provider may have forgotten its key (first sent {first}, remembered for {lifetime} s, now {now.isoformat()})"
+        else:
+            return
+        raise UnsafeResend(f"{action} on {operation['scope']}: an earlier attempt may have taken effect and {doubt}; a resend could act "
+                           f"a second time, so check the operation's status instead (outcome {operation['state'].outcome})")
 
     def deliver(self, attempt_id: str, evidence: Evidence) -> OperationState:
         """Fold what an attempt delivered into the operation's outcome (append-only; monotonic)."""
@@ -199,7 +267,7 @@ class Journal:
                     state.last_status = evidence.status
                     state.note(f"read:{evidence.transport}:{evidence.status or evidence.error_code or ''}")
                 self._db.execute("INSERT INTO deliveries VALUES (?,?,?,?)",
-                                 (f"delivery-{uuid4().hex}", attempt_id, evidence.model_dump_json(), _now()))
+                                 (f"delivery-{uuid4().hex}", attempt_id, evidence.model_dump_json(), self._now().isoformat()))
                 self._db.execute("UPDATE operations SET state=? WHERE operation_id=?", (state.model_dump_json(), operation["operation_id"]))
                 self._db.execute("COMMIT")
                 return state
@@ -227,7 +295,7 @@ class Journal:
                 else:
                     state.note(f"observed:{evidence.transport}:{evidence.status or evidence.error_code or ''}")
                 self._db.execute("INSERT INTO observations VALUES (?,?,?,?,?)",
-                                 (f"observation-{uuid4().hex}", operation_id, source_attempt_id, evidence.model_dump_json(), _now()))
+                                 (f"observation-{uuid4().hex}", operation_id, source_attempt_id, evidence.model_dump_json(), self._now().isoformat()))
                 self._db.execute("UPDATE operations SET state=? WHERE operation_id=?", (state.model_dump_json(), operation_id))
                 self._db.execute("COMMIT")
                 return state
