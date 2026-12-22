@@ -14,7 +14,9 @@ import contextvars
 import json
 import math
 import os
+from pathlib import Path
 import threading
+import traceback
 from typing import Any
 
 from effectsafe import JournalError, UnsafeResend
@@ -24,10 +26,13 @@ from faultlab.lab.session import AgentError, CapExhausted, TrialSession
 MAX_REFUSED_CALLS = 10          # wrong or surplus calls an agent gets an answer to; the next one ends the trial
 TURNS = 8                       # the bookings checks give an agent this many turns, the last one for its report
 KERNEL_HTTP_ATTEMPTS = 18
+PYTHON = str(Path(os.__file__).parent)          # where Python's own modules are
 POLL_SECONDS = 0.5              # how often a waiting call looks whether the trial has ended meanwhile
 
 TRIAL: contextvars.ContextVar["Bridge | None"] = contextvars.ContextVar("faultlab_trial", default=None)      # whose work this is
 LEFT_OVER = "This call comes from work that an earlier trial left running, so it was not made. Start such work anew in each trial."
+
+STALE_TOOL = "This tool belongs to an earlier trial. Use the tools of the task you are given now."
 
 
 class TrialOver(BaseException):
@@ -133,6 +138,10 @@ class Bridge:
         caller = TRIAL.get()
         if caller is None or caller is self or os.getpid() != self.process:
             return
+        if caller.over is None:                        # the agent kept a tool: its present trial ends here, with the reason
+            error = TrialOver(STALE_TOOL)
+            caller.finish(None, agent_error(error, frames=traceback.extract_stack()))
+            raise error
         if self.over is None:
             try:
                 self.loop.call_soon_threadsafe(self._left_over_on_lab, name, inputs)
@@ -260,6 +269,20 @@ class Bridge:
             pass
 
 
+def agent_error(error: BaseException, message: str | None = None, frames: list | None = None) -> AgentError:
+    """The agent's exception in a form the record can hold: its type, its message, and the last line of the agent's code."""
+    frames = traceback.extract_tb(error.__traceback__) if frames is None else frames
+    frames = [frame for frame in frames if Path(frame.filename).parent != Path(__file__).parent]
+    # The last frame outside Python and installed packages is the most useful one; only the file's name is kept, never its folder.
+    own = [frame for frame in frames if not frame.filename.startswith((PYTHON, "<frozen")) and "site-packages" not in frame.filename]
+    last = (own or frames or [None])[-1]
+    try:
+        message = str(error) if message is None else message
+    except Exception:
+        message = "(the error has no readable message)"
+    return AgentError(type(error).__name__, message, f"{Path(last.filename).name}, line {last.lineno}" if last else "")
+
+
 def _inputs(inputs: tuple, named: dict) -> Any:
     """The inputs of a call as one object; anything else is passed on as it is, for the check to refuse."""
     if not inputs:
@@ -282,4 +305,4 @@ def limits_for(session: TrialSession, brief: TaskBrief) -> dict:
     return {"tool_calls": max(0, min(http, turns - 1)) if brief.one_call_per_turn else http, "model_calls": turns}
 
 
-__all__ = ["Bridge", "MAX_REFUSED_CALLS", "Task", "Tool", "TrialOver", "limits_for"]
+__all__ = ["Bridge", "MAX_REFUSED_CALLS", "STALE_TOOL", "TRIAL", "Task", "Tool", "TrialOver", "agent_error", "limits_for"]

@@ -471,6 +471,13 @@ def test_the_agents_own_exception_is_named_as_its_own(lab, error, kind):
     assert envelope.attempt.terminal_reason == "ADAPTER_ERROR:AgentError" and envelope.outcome.execution != "STOPPED"
 
 
+def test_an_error_inside_python_itself_names_the_agents_line(lab):
+    def agent(task):
+        return __import__("json").loads("{")
+    [failure] = events(lab(agent), "agent_failed")
+    assert failure["error_type"] == "JSONDecodeError" and failure["where"].startswith("test_own_agent.py, line ")
+
+
 @pytest.mark.parametrize("message", [
     "Incorrect API key provided: {}", "401 for https://user:{}@api.example.com/v1", "GET https://api.example.com/v1?key={}&a=1 failed",
     "headers={{'Authorization': 'Bearer {}'}}", "authorization: bearer {}", "password={}", '{{"api_key": "{}"}}', "model rejected {}",

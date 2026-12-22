@@ -7,14 +7,13 @@ import contextvars
 import inspect
 from pathlib import Path
 import re
-import traceback
 from typing import Any, Callable
 import weakref
 
 from faultlab.adapters.base import AdapterSpec, BaseAdapter
 from faultlab.agents.briefs import BRIEFS
 from faultlab.agents.runner import PATIENCE_SECONDS, Job, Runner, Runners
-from faultlab.agents.task import MAX_REFUSED_CALLS, TRIAL, Bridge, Task, TrialOver, limits_for
+from faultlab.agents.task import MAX_REFUSED_CALLS, STALE_TOOL, TRIAL, Bridge, Task, TrialOver, agent_error, limits_for
 from faultlab.core import content_hash, tree_digest
 from faultlab.lab.session import AgentError, ProtocolError, TrialSession
 
@@ -92,6 +91,12 @@ class _Run:
             except RuntimeError:                       # its loop has closed: it is already done
                 pass
 
+    @staticmethod
+    def _failure(error: BaseException) -> AgentError:
+        """The agent's own error. A ``TrialOver`` of this trial changes nothing, because the trial has ended already; one that
+        arrives while the trial is still open came from a tool of an earlier trial."""
+        return agent_error(error, STALE_TOOL if isinstance(error, TrialOver) else None)
+
     def work(self, runner: Runner) -> None:
         try:
             result = self.context.run(self.function, self.task)     # no loop is running here: a plain function may start its own
@@ -101,36 +106,19 @@ class _Run:
                 runner.loop.run_until_complete(main)
             else:
                 self.bridge.finish(result, None)
-        except TrialOver:
-            pass                                       # the lab ended the trial; it knows why
         except BaseException as error:                 # also SystemExit and the like: this thread is the agent's alone
             runner.broken = self.agent_task is not None and not self.agent_task.done()
-            self.bridge.finish(None, _agent_error(error))
+            self.bridge.finish(None, self._failure(error))
 
     async def _await(self, awaitable) -> None:
         if self.bridge.over is not None:
             asyncio.current_task().cancel()
         try:
             result = await awaitable
-        except TrialOver:
-            return
         except BaseException as error:
-            self.bridge.finish(None, _agent_error(error))
+            self.bridge.finish(None, self._failure(error))
         else:
             self.bridge.finish(result, None)
-
-
-def _agent_error(error: BaseException) -> AgentError:
-    """The agent's exception in a form the record can hold: its type, its message, and the last line of the agent's code."""
-    frames = [frame for frame in traceback.extract_tb(error.__traceback__) if Path(frame.filename).parent != Path(__file__).parent]
-    # The last frame outside installed packages is the most useful one; only the file's name is kept, never its folder.
-    own = [frame for frame in frames if "site-packages" not in frame.filename and "asyncio" not in Path(frame.filename).parts]
-    last = (own or frames or [None])[-1]
-    try:
-        message = str(error)
-    except Exception:
-        message = "(the error has no readable message)"
-    return AgentError(type(error).__name__, message, f"{Path(last.filename).name}, line {last.lineno}" if last else "")
 
 
 def _with_evidence_ids(report: Any, session: TrialSession) -> Any:

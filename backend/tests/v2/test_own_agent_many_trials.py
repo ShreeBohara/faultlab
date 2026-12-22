@@ -1,10 +1,12 @@
 """One loaded agent, many trials: what it keeps between them works, and nothing left over from one acts in the next."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import contextvars
 import gc
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import sqlite3
 import threading
+import time
 
 import pytest
 
@@ -299,3 +301,35 @@ def test_work_left_over_that_asks_the_program_to_exit_does_not_stop_the_next_tri
         return REPORT
     first, second = trials(agent, 2)
     assert healthy(first) and second.outcome.execution != "STOPPED"
+
+
+@pytest.mark.parametrize("how", ["def", "async def", "in a pool", "swallowed"])
+def test_a_tool_kept_from_an_earlier_trial_ends_the_trial_at_once_with_the_reason(trials, how):
+    kept, blocked = [], threading.Event()
+
+    def agent(task):
+        kept.extend([] if kept else task.tools)
+        if how == "in a pool":
+            with ThreadPoolExecutor(1) as pool:
+                pool.submit(kept[0]).result()
+        elif how == "swallowed":
+            try:
+                kept[0]()
+            except BaseException:
+                blocked.wait(20)                                              # the trial must not wait for this
+        else:
+            kept[0]()
+        return REPORT
+
+    async def async_agent(task):
+        kept.extend([] if kept else task.tools)
+        await kept[0].call_async()
+        return REPORT
+    started = time.monotonic()
+    first, second = trials(async_agent if how == "async def" else agent, 2, wall=20)
+    assert healthy(first) and time.monotonic() - started < 300
+    blocked.set()
+    [failure] = events(second, "agent_failed")
+    assert "belongs to an earlier trial" in failure["message"] and "you are given now" in failure["message"]
+    assert failure["where"].startswith("test_own_agent_many_trials.py, line ")
+    assert second.attempt.terminal_reason == "ADAPTER_ERROR:AgentError" and second.source_facts["calls"] == []
