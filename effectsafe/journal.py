@@ -155,8 +155,13 @@ class Journal:
         if contract.kind == "write" and contract.identity_scope == "client_key":
             # A key the caller already allocated in the payload (a pack's own identities) is kept; otherwise
             # the journal derives one from the intent and its namespace.
-            preset = intent.payload.get("idempotency_key") if contract.key_placement == "field" else None
-            key = preset if isinstance(preset, str) and preset else derive_key(self.namespace, intent.intent_hash)
+            if contract.key_placement == "field" and "idempotency_key" in intent.payload:
+                key = intent.payload["idempotency_key"]
+                if not isinstance(key, str) or not key:
+                    raise JournalError(f"The payload's own idempotency_key must be non-empty text, not {key!r:.60}; "
+                                       "leave the field out and the journal makes a key")
+            else:
+                key = derive_key(self.namespace, intent.intent_hash)
         original = intent.original_bytes(key=key) if contract.key_placement == "field" and key else intent.original_bytes()
         with self._transaction():
             row = self._db.execute("SELECT * FROM operations WHERE operation_id=?", (intent.operation_id,)).fetchone()

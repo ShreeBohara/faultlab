@@ -71,3 +71,21 @@ def test_dispatch_with_key_works_for_every_operation_and_keeps_every_other_refus
         journal.dispatch_with_key("op-1")
         with pytest.raises(UnsafeResend, match="may have forgotten"):
             journal.dispatch_with_key("op-1")
+
+
+@pytest.mark.parametrize("own", [12345, "", None, True, ["k"], {"k": 1}])
+def test_a_callers_own_key_that_is_not_text_is_refused_not_replaced(own):
+    with Journal(namespace="run") as journal:
+        with pytest.raises(JournalError, match="idempotency_key.*text"):
+            journal.prepare(intent(cents=500, idempotency_key=own), contract("field"))
+        assert journal.operations() == []
+        # Only where the field is the key: in any other contract it is ordinary content, sent as it is.
+        for operation_id, other in (("a", contract("header")), ("b", contract(None, identity_scope="none"))):
+            body = intent(cents=500, idempotency_key=own).model_copy(update={"operation_id": operation_id})
+            assert json.loads(journal.prepare(body, other)["original_bytes"]) == {"cents": 500, "idempotency_key": own}
+
+
+def test_a_callers_own_text_key_is_kept_as_it_is():
+    with Journal(namespace="run") as journal:
+        operation = journal.prepare(intent(cents=500, idempotency_key="order-7"), contract("field"))
+        assert operation["key"] == "order-7" and json.loads(operation["original_bytes"]) == {"cents": 500, "idempotency_key": "order-7"}

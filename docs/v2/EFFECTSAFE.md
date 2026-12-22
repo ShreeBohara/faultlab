@@ -84,6 +84,8 @@ journal.deliver(sent.attempt_id, ...)
   cannot be forgotten in silence.
 - `dispatch_with_key` works for every operation, with the same refusals as `dispatch`. `key` is `None` when there is none to
   send: reads, natural keys and writes without a key.
+- **Your own key.** With `"field"`, a payload that already has an `idempotency_key` keeps it. It must be non-empty text: a number,
+  `""` or `null` is refused (`JournalError`), never replaced by another key. Leave the field out and the journal makes one.
 - **What it cannot do:** the journal hands you the key; it cannot see whether you sent it. The payload field is always called
   `idempotency_key`. If your provider reads the key from a field with another name, `"field"` does not fit.
 - **Old files.** An operation stored under a contract that named no place still opens and continues, through
