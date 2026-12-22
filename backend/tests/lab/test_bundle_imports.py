@@ -23,6 +23,8 @@ from app.lab.storage import ReadOnlyLabStore, StoreConflict
 from app.main import create_app
 from test_planned_agent_execution import NativeReferenceInputs, runtime
 
+pytestmark = pytest.mark.slow(part=1)
+
 
 @pytest.fixture
 def anyio_backend(): return 'asyncio'

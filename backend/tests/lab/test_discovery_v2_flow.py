@@ -26,6 +26,8 @@ from app.lab.storage import StoreConflict
 from app.providers.runtime import RuntimeGeneration
 from test_evaluation import FakeRunner
 
+pytestmark = pytest.mark.slow(part=5)
+
 C701 = json.loads((Path(__file__).resolve().parents[1] / 'fixtures' / 'c701e850_explorer_outputs.json').read_text())['selections']
 EXPLORER_MODEL = 'deepseek-ai/DeepSeek-V4-Pro-0813'
 

@@ -31,6 +31,8 @@ from app.telemetry.outbox import TelemetryOutbox
 from app.telemetry.tracing import TraceRecorder
 from test_baseline_study import BaselineFixtureProvider, StudyRemoteDouble, settings
 
+pytestmark = pytest.mark.slow(part=2)
+
 
 @pytest.fixture
 def anyio_backend():

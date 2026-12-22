@@ -16,6 +16,8 @@ from faultlab.research.repair_study import candidate_qualified, validation_case
 from faultlab import __main__ as cli
 from test_report_gate import POLICY, TARGET, WRONG_ON_SUCCESS, agent, run
 
+pytestmark = pytest.mark.slow(part=3)
+
 SMALL = dict(source_controls=3, healthy_controls=2, gap_min=2, healthy_min_valid=2, pairs=1, slots=2,
              validation_scenarios=["dev-1", "dev-3"], must_complete=["dev-1"],
              caps=Caps(model_calls=8, http_attempts=18, ticks=20, wall_seconds=30, dollars=1.0))

@@ -16,6 +16,8 @@ from app.examples.rejected_upgrade import run_example
 from app.native_agents.runner import run_native_agent
 from app.native_agents.source import AgentSource
 
+pytestmark = pytest.mark.slow(part=2)
+
 
 ROOT = Path(__file__).resolve().parents[3]
 SAMPLE = ROOT / "examples/native-agent/order_agent.py"

@@ -19,6 +19,8 @@ from app.lab.storage import StoreConflict
 from test_discovery_v2_flow import learn_campaign, owner  # noqa: F401  (fixture)
 from test_evidence_wait import api_get, assert_nothing_ran_during_waits, harness, purpose_is, retries, until, verified_record, waits
 
+pytestmark = pytest.mark.slow(part=1)
+
 # content_hash(declaration()) of rule v2 before v3 existed (identity-before.json of this build, runtime 95042e4d): every
 # saved v2 plan froze exactly this block, and Start must still accept it.
 V2_DECLARATION_HASH = '3d84989305183a30635f268621af38f79206c0f80a26aa87386e5d20db64dd0d'

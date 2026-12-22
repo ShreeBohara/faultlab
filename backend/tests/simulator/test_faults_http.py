@@ -10,7 +10,7 @@ from app.config import Settings
 from app.simulator.main import create_app
 from app.simulator.storage import WorldStore
 
-pytestmark=pytest.mark.localhost_http
+pytestmark = [pytest.mark.localhost_http, pytest.mark.slow(part=3)]
 
 @pytest.fixture
 def live_server(tmp_path):

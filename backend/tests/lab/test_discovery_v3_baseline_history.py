@@ -16,6 +16,8 @@ from app.lab.discovery_protocol import DISCOVERY_V3
 from app.lab.run_plans import TASK, TASK_TEXT, read_run_plan
 from test_native_baseline_study_planned import PricedNativeInputs, planned_campaign, study_runtime
 
+pytestmark = pytest.mark.slow(part=4)
+
 
 @pytest.fixture
 def anyio_backend(): return 'asyncio'

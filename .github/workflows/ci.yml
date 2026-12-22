@@ -10,18 +10,25 @@ on:
 permissions:
   contents: read
 
+# A newer push to a branch stops the older run there. On main every push keeps its own complete run.
 concurrency:
-  group: offline-checks-${{ github.workflow }}-${{ github.ref }}
+  group: offline-checks-${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.run_id || 'latest' }}
   cancel-in-progress: true
 
-# Two parallel jobs. The backend suite alone takes about 15 minutes on a recent laptop and may take
-# longer on a hosted runner, so it has its own job and a larger limit. Node comes from .nvmrc
-# (20.19.0, inside package.json engines: ^20.19.0 || >=22.12.0), the same version the docs use.
+# What runs where, how long it takes and how to choose: docs/v2/TEST_TRIAGE.md. Every push runs every job but the
+# research experiments (weekly). Node comes from .nvmrc (20.19.0, inside package.json engines: ^20.19.0 || >=22.12.0),
+# the same version the docs use.
 jobs:
+  # The backend suite in six pieces: core is every test without a slow marker, slow1 to slow5 share out the rest.
+  # backend/tests/test_suite_layout.py proves that a test is in exactly one piece, and that all six run here.
   backend:
-    name: Backend tests
+    name: Backend tests (${{ matrix.stage }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [core, slow1, slow2, slow3, slow4, slow5]
     env:
       FAULTLAB_LIVE_ENABLED: "false"
       FAULTLAB_ARIA_PUBLISH_ENABLED: "false"
@@ -41,8 +48,54 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install locked local dependencies
         run: ./scripts/setup.sh
-      - name: Run offline backend tests (core suite; experiment tests run in the experiments job)
-        run: ./scripts/test.sh backend
+      - name: Run this piece of the offline backend tests
+        run: ./scripts/test.sh ${{ matrix.stage }}
+
+  bookings:
+    name: September bookings task tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      FAULTLAB_LIVE_ENABLED: "false"
+      WANDB_MODE: disabled
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Install locked backend dependencies
+        run: ./scripts/setup.sh --backend-only
+      - name: Run the September bookings task's own tests
+        run: ./scripts/test.sh bookings
+
+  # Builds both wheels, installs them outside the repository and scores both tasks from the install.
+  install:
+    name: Install check (${{ matrix.os }}, Python 3.12, 3.13 and 3.14)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    env:
+      FAULTLAB_LIVE_ENABLED: "false"
+      WANDB_MODE: disabled
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: |
+            3.12
+            3.13
+            3.14
+      - name: Install uv, which builds the wheels and makes the environments
+        run: pipx install uv==0.11.29
+      - name: Build, install and score on each Python
+        run: ./scripts/check_install.sh 3.12 3.13 3.14
 
   v2-offline-batch:
     name: v2 offline batch (reference adapter, legacy checks)
@@ -63,16 +116,29 @@ jobs:
       - name: Run every orders scenario twice with the reference adapter and the fixed checks (no provider)
         run: |
           mkdir -p artifacts/ci
+          status=0
           ./.venv/bin/python -m faultlab run --store artifacts/ci/trials.sqlite3 --pack orders.upgrade_then_confirm/v1 \
-            --adapter reference-orders --referee legacy --k 2 --bundle artifacts/ci/batch.zip | tee artifacts/ci/summary.json
-      - name: Fail on any violation, false claim, unfired fault or non-completed execution
+            --adapter reference-orders --referee legacy --k 2 --bundle artifacts/ci/batch.zip > artifacts/ci/summary.json || status=$?
+          cat artifacts/ci/summary.json
+          exit "$status"
+      - name: Fail on any missing trial, violation, false claim, unfired fault or non-completed execution
         run: |
           ./.venv/bin/python - <<'EOF'
           import json
+          from collections import Counter
+          from faultlab.packs import load_pack
+          # The plan comes from the pack, not from the run's own account of itself.
+          planned = {scenario.scenario_id: 2 for scenario in load_pack("orders.upgrade_then_confirm/v1").scenarios}
           summary = json.load(open("artifacts/ci/summary.json"))
-          bad = [t for t in summary["trials"] if t["execution"] != "COMPLETED" or t["violations"] or t["claims"] or t["faults_triggered"] is not True]
-          print(json.dumps({"trials": len(summary["trials"]), "tasks": summary["tasks"], "problems": bad}, indent=2))
-          raise SystemExit(1 if bad or not summary["trials"] else 0)
+          ran = dict(Counter(t["scenario_id"] for t in summary["trials"]))
+          problems = [t for t in summary["trials"] if t["execution"] != "COMPLETED" or t["violations"] or t["claims"] or t["faults_triggered"] is not True]
+          if not planned or ran != planned:
+              problems.append({"planned": planned, "ran": ran})
+          # Newer versions of the command also say themselves what they planned and what did not run.
+          if summary.get("planned", sum(planned.values())) != sum(planned.values()) or summary.get("not_run"):
+              problems.append({"the command planned": summary.get("planned"), "not_run": summary.get("not_run")})
+          print(json.dumps({"planned": sum(planned.values()), "trials": len(summary["trials"]), "tasks": summary["tasks"], "problems": problems}, indent=2))
+          raise SystemExit(1 if problems else 0)
           EOF
 
   frontend:

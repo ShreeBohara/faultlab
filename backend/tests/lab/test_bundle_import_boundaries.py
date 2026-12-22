@@ -29,6 +29,8 @@ from app.main import create_app
 from test_bundle_imports import archive_bytes, bundle_fixture, request, save, saved_rows, setup
 from test_planned_agent_execution import runtime
 
+pytestmark = pytest.mark.slow(part=5)
+
 # A real dashboard download made at checkpoint 8e497da (simulator contract 6f9d7783…), which is
 # the installed simulator identity again (the September 28 PM decision reverted the lazy
 # simulator entry point to keep earlier exports and registrations compatible).

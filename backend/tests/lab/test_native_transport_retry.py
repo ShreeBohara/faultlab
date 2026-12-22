@@ -14,6 +14,8 @@ from app.lab.budgets import CampaignLedger
 from app.providers.runtime import RuntimeProviderError
 from test_planned_agent_execution import NativeReferenceInputs, ScriptedProvider, planned_campaign, runtime
 
+pytestmark = pytest.mark.slow(part=4)
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
