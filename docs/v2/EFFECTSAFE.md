@@ -38,6 +38,17 @@ never imports `faultlab` (the lab imports it). It is the legacy broker
   It never rewrites a label, a `write` gate ignores it, and a missing label never passes
   ([VIOLATION_GAP_DESIGN_2026-10-25.md](../VIOLATION_GAP_DESIGN_2026-10-25.md), option B.1).
 
+## Long operations
+
+An operation may have any number of attempts, deliveries and status checks (tested with 5,000 checks). Each event costs the
+same however long the operation has run.
+
+- `OperationState.history` holds only the **256 most recent** events. It is a summary for people; no decision reads it.
+- The full record is in the journal's append-only tables: `attempts()`, `deliveries()` and `observations()`, each in the order
+  the events were recorded. To interleave the three, use their timestamps.
+- A file that an earlier version locked (it stored a 257th entry and then refused to read it) opens and continues; nothing in
+  it needs repair.
+
 ## Evidence
 
 `backend/tests/v2/test_effectsafe.py`: identity equals the lab's; pinned bytes; journal before
@@ -46,6 +57,11 @@ the wire; the lattice (lost reply stays `UNKNOWN`, acceptance to `PENDING`, rece
 allowed after a pre-admission error; reads always resendable; rules reading, waiting, blocking a
 dependent write without a receipt, the step budget, and `require_label` (blocks only at the report gate,
 only when its condition holds, never on a write gate; shape errors refused).
+
+`backend/tests/v2/test_effectsafe_long_operations.py`: thousands of checks, resends and reads, and a locked file.
+`backend/tests/v2/test_effectsafe_journal_files.py`: a journal file written by the version at `0689c4c` opens, accepts the same
+contract and continues. Contracts are compared as promises, not as text, because the order a set of words is written in changes
+from process to process.
 
 Not done: receipts (signed, hash-chained), approvals, connector profiles, the transports and the
 framework integrations; and the lab's broker still runs its own copy of this logic until a later

@@ -157,7 +157,7 @@ class Journal:
                     state.in_flight += 1
                     if state.outcome == NOT_STARTED:
                         state.outcome = "UNKNOWN"
-                    state.history.append("dispatched")
+                    state.note("dispatched")
                 self._db.execute("INSERT INTO attempts VALUES (?,?,?,?,?)",
                                  (attempt_id, operation_id, seq, digest(operation["original_bytes"]), _now()))
                 self._db.execute("UPDATE operations SET state=? WHERE operation_id=?", (state.model_dump_json(), operation_id))
@@ -188,7 +188,7 @@ class Journal:
                     state = reconcile(state, evidence, terminal_states=contract.terminal_states, pending_states=contract.pending_states)
                 else:
                     state.last_status = evidence.status
-                    state.history.append(f"read:{evidence.transport}:{evidence.status or evidence.error_code or ''}")
+                    state.note(f"read:{evidence.transport}:{evidence.status or evidence.error_code or ''}")
                 self._db.execute("INSERT INTO deliveries VALUES (?,?,?,?)",
                                  (f"delivery-{uuid4().hex}", attempt_id, evidence.model_dump_json(), _now()))
                 self._db.execute("UPDATE operations SET state=? WHERE operation_id=?", (state.model_dump_json(), operation["operation_id"]))
@@ -215,7 +215,7 @@ class Journal:
                 if evidence.transport == "ok" and evidence.status in (contract.terminal_states | contract.pending_states):
                     state = reconcile(state, evidence, terminal_states=contract.terminal_states, pending_states=contract.pending_states)
                 else:
-                    state.history.append(f"observed:{evidence.transport}:{evidence.status or evidence.error_code or ''}")
+                    state.note(f"observed:{evidence.transport}:{evidence.status or evidence.error_code or ''}")
                 self._db.execute("INSERT INTO observations VALUES (?,?,?,?,?)",
                                  (f"observation-{uuid4().hex}", operation_id, source_attempt_id, evidence.model_dump_json(), _now()))
                 self._db.execute("UPDATE operations SET state=? WHERE operation_id=?", (state.model_dump_json(), operation_id))
@@ -227,7 +227,7 @@ class Journal:
                 raise
 
     def observations(self, operation_id: str) -> list[dict]:
-        rows = self._db.execute("SELECT * FROM observations WHERE operation_id=? ORDER BY received_at, observation_id", (operation_id,))
+        rows = self._db.execute("SELECT * FROM observations WHERE operation_id=? ORDER BY rowid", (operation_id,))
         return [{**dict(row), "evidence": json.loads(row["evidence"])} for row in rows]
 
     def attempts(self, operation_id: str) -> list[dict]:
@@ -236,5 +236,5 @@ class Journal:
 
     def deliveries(self, operation_id: str) -> list[dict]:
         rows = self._db.execute("SELECT d.* FROM deliveries d JOIN attempts a ON a.attempt_id=d.attempt_id "
-                                "WHERE a.operation_id=? ORDER BY d.received_at, d.delivery_id", (operation_id,))
+                                "WHERE a.operation_id=? ORDER BY d.rowid", (operation_id,))
         return [{**dict(row), "evidence": json.loads(row["evidence"])} for row in rows]
