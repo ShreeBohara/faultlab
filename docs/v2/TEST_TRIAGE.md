@@ -6,12 +6,13 @@ Last measured 2026-12-21. Times are GitHub's own (standard Linux runner) unless 
 
 | You want | Command | Time |
 |---|---|---|
-| A quick check of the backend while you work | `./scripts/test.sh core` | under 4 minutes on GitHub |
+| A quick check of the backend while you work | `./scripts/test.sh core` | goal: 5 minutes on GitHub, not confirmed yet |
 | The tests of what you changed | `cd backend && ../.venv/bin/python -m pytest tests/v2/test_oracle.py` | seconds |
 | Everything in the backend, before a merge | `./scripts/test.sh backend` | 27 to 38 minutes |
 | The same in pieces | `./scripts/test.sh core slow1 slow2 slow3 slow4 slow5` | the same in one go; a sixth of it per piece |
 | The September bookings task's own tests | `./scripts/test.sh bookings` | seconds |
-| The tests of four experiment runners, `scripts/tests` | `./scripts/test.sh scripts` | 2 to 4 minutes on a busy Mac |
+| The tests of four experiment runners, `scripts/tests` | `./scripts/test.sh scripts` | half a minute on a Mac, up to 4 minutes on a very busy one |
+| The check that CI runs every piece | `./scripts/test.sh layout` | seconds |
 | Frontend tests, build and browser tests | `./scripts/test.sh frontend build browser` | 2 minutes |
 | The research experiment tests | `./scripts/test.sh experiments` | 3 minutes |
 
@@ -26,9 +27,9 @@ complete run; on other branches a newer push stops the older run.
 
 | Job | What it runs | Expected | Limit |
 |---|---|---|---|
-| Backend tests (core) | 1,677 tests | 3 to 4 min | 25 |
+| Backend tests (core) | every test that is not slow: 1,678 today, about 2,135 with the other 0.1 branches | 3 to 4 min today, perhaps 5 to 7 with those branches | 25 |
 | Backend tests (slow1 to slow5), five jobs | 235, 156, 244, 137 and 266 tests | 5 to 8.5 min each | 25 |
-| September bookings and experiment script tests | `taskpacks/bookings_move_with_hold/tests`, 208 tests, and `scripts/tests`, 168 tests | not measured yet; 1 min without `scripts/tests` | 15 |
+| September bookings and experiment script tests | `taskpacks/bookings_move_with_hold/tests`, 208 tests, `scripts/tests`, 184 tests, and `test_suite_layout.py` again | not measured yet; 1 min for the September tests alone | 15 |
 | Install check, Linux and macOS | `scripts/check_install.sh` with Python 3.12, 3.13 and 3.14 | not measured yet | 20 |
 | v2 offline batch | 6 orders scenarios, twice, scored | 1 min | 15 |
 | Frontend, build and browser tests | as named | 3 min | 20 |
@@ -46,13 +47,17 @@ that much).
 
 Those runs are older than `test_packaging.py` and `test_suite_layout.py`, which add about 10 seconds to core.
 
+**Five minutes for core is a goal.** The first real run on GitHub has to confirm it, and so does the first one after the other
+0.1 branches are merged. The other counts on this page are from this branch alone.
+
 ## How a test gets its job
 
 - **A new test needs nothing.** Without a marker it is in core.
 - **A slow file** has `pytestmark = pytest.mark.slow(part=N)` below its imports, with N from 1 to 5.
 - **No test can fall between the jobs.** `core` is "not slow". Each part leaves out the parts before it, and the last part takes
   every slow test that is left, even one marked with a wrong part or none. `backend/tests/test_suite_layout.py` checks this,
-  and that CI runs all six pieces on every push.
+  and that CI runs all six pieces on every push. It also checks that no job but the weekly one has an `if` or a
+  `continue-on-error`. It runs in core and in the September job, so dropping either one from CI still turns the other red.
 
 **What is slow:** a whole file that takes over 5 seconds on GitHub, 57 files today. Most run complete campaigns or studies
 through the simulator and the scheduler. Three files over the line stay in core because they guard the v2 engine itself:
@@ -61,28 +66,18 @@ through the simulator and the scheduler. Three files over the line stay in core 
 **When core grows past five minutes,** mark its slowest files and give them to the part with the least time. To find them:
 
 ```bash
-gh run view RUN_ID --log | grep "Backend tests (core)"
+gh run view RUN_ID --log | grep "Backend tests (core)" | grep "tests/.*\.py"
 ```
 
 Each line there is a test file with the time it ended. The slowest files on 2026-12-21, in seconds: `test_heldout_check.py`
 243, `test_completion_study.py` 183, `test_completion_evidence_reread.py` 158, `test_diagnosis_rules_loop.py` 142,
 `test_planned_agent_execution.py` 141, `test_context_study.py` 119.
 
-## Left out: eight tests in `scripts/tests`
+## Prices and the calendar
 
-`scripts/tests` ran nowhere until 2026-12-21. 168 of its 176 tests pass in a fresh copy of the commit, without `.env` and without
-network. They open no sealed evidence and nothing in the home folder. The other eight are left out by name in
-`scripts/test.sh`: `test_unpriced_mismatched_or_underfunded_run_is_refused` in `test_runtime_replication.py`, cases `change0`,
-`change1`, `change2` and `change4`, for each of its two runners.
-
-- **What they expect:** a paid run is refused when the settings say that a price is not verified, name another model for
-  it, or hold no number.
-- **Why they fail:** commit `be2a558` (2026-10-10) added `backend/app/providers/pricing.json`. When the settings give no
-  usable price, the verified price in that table is used. It is the same price for these two models, so the runner accepts
-  it. All eight pass on the commit before and fail from that one on.
-- **What still holds:** the runners accept only the exact reviewed prices. The cases with a wrong price, model, project, protocol,
-  budget or address are still refused, and still run.
-- **To decide:** change the eight to the new rule, or make the two runners insist on a price in the settings again.
+A price in `backend/app/providers/pricing.json` counts for 90 days after it was checked. `scripts/tests/test_runtime_replication.py`
+therefore says on which day the table is read, and takes that day from the table. When the settings hold no usable price, the
+frozen runners refuse the run if the table's prices are too old, and price it from the table while they are valid.
 
 ## Why separate jobs
 
