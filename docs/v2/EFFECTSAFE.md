@@ -151,6 +151,7 @@ same however long the operation has run.
 
 Threads may share one `Journal`: every read and write waits its turn. Processes, or several `Journal` objects, may share one file:
 writers wait for each other for up to five seconds, and then SQLite's `OperationalError: database is locked` is raised.
+A write that fails for this or any other reason is undone completely: nothing is recorded, and the same call may be repeated.
 
 ## Evidence
 
@@ -162,6 +163,7 @@ dependent write without a receipt, the step budget, and `require_label` (blocks 
 only when its condition holds, never on a write gate; shape errors refused).
 
 `backend/tests/v2/test_effectsafe_threads.py`: threads reading and writing one journal.
+`backend/tests/v2/test_effectsafe_transactions.py`: a write that cannot be committed is undone and locks nobody out.
 `backend/tests/v2/test_effectsafe_long_operations.py`: thousands of checks, resends and reads, and a locked file.
 `backend/tests/v2/test_effectsafe_terminal_words.py`: declared, undeclared and contradictory words; unchanged fingerprints.
 `backend/tests/v2/test_effectsafe_operation_identity.py`: another action or resource under the same operation id is refused.

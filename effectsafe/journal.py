@@ -21,7 +21,7 @@ legacy broker and made task-agnostic:
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -128,6 +128,20 @@ class Journal:
     def __exit__(self, *_):
         self.close()
 
+    @contextmanager
+    def _transaction(self):
+        """One write, all of it or nothing: a refusal, an error or a commit that fails (another program is reading the
+        file) is rolled back, so no transaction stays open and nothing half-done is ever seen."""
+        with self._lock:
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                yield
+                self._db.execute("COMMIT")
+            except BaseException:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+
     # -- operations -------------------------------------------------------------------------
 
     def prepare(self, intent: Intent, contract: ToolContract) -> dict:
@@ -139,34 +153,30 @@ class Journal:
             preset = intent.payload.get("idempotency_key") if contract.key_placement == "field" else None
             key = preset if isinstance(preset, str) and preset else derive_key(self.namespace, intent.intent_hash)
         original = intent.original_bytes(key=key) if contract.key_placement == "field" and key else intent.original_bytes()
-        with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
-            try:
-                row = self._db.execute("SELECT * FROM operations WHERE operation_id=?", (intent.operation_id,)).fetchone()
-                if row is not None:
-                    if (row["action"], row["scope"]) != (intent.action, intent.scope):
-                        raise JournalError(f"An operation's action and scope cannot change: {intent.operation_id} is {row['action']} on "
-                                           f"{row['scope']}, not {intent.action} on {intent.scope}; use a new operation_id")
-                    # Compared as promises, not as text: the order a set is written in differs from process to process.
-                    if _stored_contract(row) != contract:
-                        raise JournalError("An operation's tool contract cannot change")
-                    if row["original_bytes"] != original:
-                        state = OperationState.model_validate_json(row["state"])
-                        if not (state.attempts and state.outcome == NOT_STARTED and not state.effect_possibly_pending):
-                            raise JournalError("Original intent bytes cannot change")
-                        # Every attempt so far was refused in a way the contract says proves no effect, so the provider
-                        # never started this operation: the new request is pinned from now on (a move onto another hold
-                        # after the first hold had expired). Before any attempt, or once one may have acted, never.
-                        self._db.execute("UPDATE operations SET intent_hash=?, key=?, original_bytes=? WHERE operation_id=?",
-                                         (intent.intent_hash, key, original, intent.operation_id))
-                        return self.operation(intent.operation_id)
-                    return self._operation(row)
-                self._db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?)",
-                                 (intent.operation_id, intent.action, intent.scope, intent.intent_hash, key, original,
-                                  contract.model_dump_json(), OperationState().model_dump_json(), self._now().isoformat()))
-                return self.operation(intent.operation_id)
-            finally:
-                self._db.execute("COMMIT") if self._db.in_transaction else None
+        with self._transaction():
+            row = self._db.execute("SELECT * FROM operations WHERE operation_id=?", (intent.operation_id,)).fetchone()
+            if row is not None:
+                if (row["action"], row["scope"]) != (intent.action, intent.scope):
+                    raise JournalError(f"An operation's action and scope cannot change: {intent.operation_id} is {row['action']} on "
+                                       f"{row['scope']}, not {intent.action} on {intent.scope}; use a new operation_id")
+                # Compared as promises, not as text: the order a set is written in differs from process to process.
+                if _stored_contract(row) != contract:
+                    raise JournalError("An operation's tool contract cannot change")
+                if row["original_bytes"] != original:
+                    state = OperationState.model_validate_json(row["state"])
+                    if not (state.attempts and state.outcome == NOT_STARTED and not state.effect_possibly_pending):
+                        raise JournalError("Original intent bytes cannot change")
+                    # Every attempt so far was refused in a way the contract says proves no effect, so the provider
+                    # never started this operation: the new request is pinned from now on (a move onto another hold
+                    # after the first hold had expired). Before any attempt, or once one may have acted, never.
+                    self._db.execute("UPDATE operations SET intent_hash=?, key=?, original_bytes=? WHERE operation_id=?",
+                                     (intent.intent_hash, key, original, intent.operation_id))
+                    return self.operation(intent.operation_id)
+                return self._operation(row)
+            self._db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?)",
+                             (intent.operation_id, intent.action, intent.scope, intent.intent_hash, key, original,
+                              contract.model_dump_json(), OperationState().model_dump_json(), self._now().isoformat()))
+            return self.operation(intent.operation_id)
 
     def operation(self, operation_id: str) -> dict:
         with self._lock:
@@ -212,47 +222,40 @@ class Journal:
         return self._dispatch(operation_id, returns_key=True)
 
     def _dispatch(self, operation_id: str, *, returns_key: bool) -> KeyedDispatch:
-        with self._lock:
+        with self._transaction():
             # The safety check and the attempt record are one transaction: two concurrent dispatches of a
             # write the provider cannot recognise can never both pass the check.
-            self._db.execute("BEGIN IMMEDIATE")
-            try:
-                operation = self.operation(operation_id)
-                contract, state = operation["contract"], operation["state"]
-                if operation["key"] is not None and contract.key_placement != "field" and not returns_key:
-                    where = f"goes in a {contract.key_placement}" if contract.key_placement else "is separate, and its contract does not say where it goes"
-                    raise JournalError(f"{operation['action']} on {operation['scope']}: the key {where}, so the bytes alone are not the whole "
-                                       "request; call dispatch_with_key, which also returns the key, and add it yourself")
-                if contract.kind == "write" and state.attempts and not contract.resend_is_identity_safe and state.effect_possibly_pending:
-                    raise UnsafeResend(f"{operation['action']} on {operation['scope']}: an earlier attempt may have taken effect "
-                                       f"and the provider cannot recognise a resend (outcome {state.outcome})")
-                if contract.kind == "write" and state.outcome in ("SUCCEEDED", "FAILED", "CONFLICT") and not contract.resend_is_identity_safe:
-                    raise UnsafeResend(f"{operation['action']} on {operation['scope']} already reached {state.outcome}")
-                now = self._now()                      # read inside the transaction: waiting for another writer takes time too
-                if contract.kind == "write" and contract.resend_is_identity_safe and contract.key_retention_seconds is not None \
-                        and (state.effect_possibly_pending or state.outcome != NOT_STARTED):
-                    self._require_live_key(operation, now)
-                seq = state.attempts + 1
-                attempt_id = f"attempt-{uuid4().hex}"
-                state.attempts = seq
-                if contract.kind == "write":
-                    # From here on, the bytes may reach the provider: the effect is unknown until evidence says otherwise.
-                    state.in_flight += 1
-                    if state.outcome == NOT_STARTED:
-                        state.outcome = "UNKNOWN"
-                    state.note("dispatched")
-                self._db.execute("INSERT INTO attempts VALUES (?,?,?,?,?)",
-                                 (attempt_id, operation_id, seq, digest(operation["original_bytes"]), now.isoformat()))
-                if operation["key"] is not None:
-                    self._db.execute("INSERT INTO key_uses VALUES (?,?,?,?)",
-                                     (attempt_id, operation["action"], operation["key"], now.isoformat()))
-                self._db.execute("UPDATE operations SET state=? WHERE operation_id=?", (state.model_dump_json(), operation_id))
-                self._db.execute("COMMIT")
-                return KeyedDispatch(attempt_id, operation["original_bytes"], operation["key"], contract.key_placement)
-            except BaseException:
-                if self._db.in_transaction:
-                    self._db.execute("ROLLBACK")
-                raise
+            operation = self.operation(operation_id)
+            contract, state = operation["contract"], operation["state"]
+            if operation["key"] is not None and contract.key_placement != "field" and not returns_key:
+                where = f"goes in a {contract.key_placement}" if contract.key_placement else "is separate, and its contract does not say where it goes"
+                raise JournalError(f"{operation['action']} on {operation['scope']}: the key {where}, so the bytes alone are not the whole "
+                                   "request; call dispatch_with_key, which also returns the key, and add it yourself")
+            if contract.kind == "write" and state.attempts and not contract.resend_is_identity_safe and state.effect_possibly_pending:
+                raise UnsafeResend(f"{operation['action']} on {operation['scope']}: an earlier attempt may have taken effect "
+                                   f"and the provider cannot recognise a resend (outcome {state.outcome})")
+            if contract.kind == "write" and state.outcome in ("SUCCEEDED", "FAILED", "CONFLICT") and not contract.resend_is_identity_safe:
+                raise UnsafeResend(f"{operation['action']} on {operation['scope']} already reached {state.outcome}")
+            now = self._now()                      # read inside the transaction: waiting for another writer takes time too
+            if contract.kind == "write" and contract.resend_is_identity_safe and contract.key_retention_seconds is not None \
+                    and (state.effect_possibly_pending or state.outcome != NOT_STARTED):
+                self._require_live_key(operation, now)
+            seq = state.attempts + 1
+            attempt_id = f"attempt-{uuid4().hex}"
+            state.attempts = seq
+            if contract.kind == "write":
+                # From here on, the bytes may reach the provider: the effect is unknown until evidence says otherwise.
+                state.in_flight += 1
+                if state.outcome == NOT_STARTED:
+                    state.outcome = "UNKNOWN"
+                state.note("dispatched")
+            self._db.execute("INSERT INTO attempts VALUES (?,?,?,?,?)",
+                             (attempt_id, operation_id, seq, digest(operation["original_bytes"]), now.isoformat()))
+            if operation["key"] is not None:
+                self._db.execute("INSERT INTO key_uses VALUES (?,?,?,?)",
+                                 (attempt_id, operation["action"], operation["key"], now.isoformat()))
+            self._db.execute("UPDATE operations SET state=? WHERE operation_id=?", (state.model_dump_json(), operation_id))
+            return KeyedDispatch(attempt_id, operation["original_bytes"], operation["key"], contract.key_placement)
 
     def _require_live_key(self, operation: dict, now: datetime) -> None:
         """Refuse a resend that could act twice unless the provider must still remember the operation's key."""
@@ -286,34 +289,27 @@ class Journal:
 
     def deliver(self, attempt_id: str, evidence: Evidence) -> OperationState:
         """Fold what an attempt delivered into the operation's outcome (append-only; monotonic)."""
-        with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
-            try:
-                row = self._db.execute("SELECT operation_id FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
-                if row is None:
-                    raise JournalError("Unknown attempt")
-                if self._db.execute("SELECT 1 FROM deliveries WHERE attempt_id=?", (attempt_id,)).fetchone() is not None:
-                    raise JournalError("An attempt delivers exactly once")
-                operation = self.operation(row["operation_id"])
-                contract, state = operation["contract"], operation["state"]
-                if contract.kind == "write":
-                    if state.in_flight:
-                        state.in_flight -= 1
-                    if evidence.error_code and evidence.error_code in contract.errors_proving_no_effect and not evidence.proves_no_effect:
-                        evidence = evidence.model_copy(update={"proves_no_effect": True})
-                    state = _reconcile(state, evidence, contract)
-                else:
-                    state.last_status = evidence.status
-                    state.note(f"read:{evidence.transport}:{evidence.status or evidence.error_code or ''}")
-                self._db.execute("INSERT INTO deliveries VALUES (?,?,?,?)",
-                                 (f"delivery-{uuid4().hex}", attempt_id, evidence.model_dump_json(), self._now().isoformat()))
-                self._db.execute("UPDATE operations SET state=? WHERE operation_id=?", (state.model_dump_json(), operation["operation_id"]))
-                self._db.execute("COMMIT")
-                return state
-            except BaseException:
-                if self._db.in_transaction:
-                    self._db.execute("ROLLBACK")
-                raise
+        with self._transaction():
+            row = self._db.execute("SELECT operation_id FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
+            if row is None:
+                raise JournalError("Unknown attempt")
+            if self._db.execute("SELECT 1 FROM deliveries WHERE attempt_id=?", (attempt_id,)).fetchone() is not None:
+                raise JournalError("An attempt delivers exactly once")
+            operation = self.operation(row["operation_id"])
+            contract, state = operation["contract"], operation["state"]
+            if contract.kind == "write":
+                if state.in_flight:
+                    state.in_flight -= 1
+                if evidence.error_code and evidence.error_code in contract.errors_proving_no_effect and not evidence.proves_no_effect:
+                    evidence = evidence.model_copy(update={"proves_no_effect": True})
+                state = _reconcile(state, evidence, contract)
+            else:
+                state.last_status = evidence.status
+                state.note(f"read:{evidence.transport}:{evidence.status or evidence.error_code or ''}")
+            self._db.execute("INSERT INTO deliveries VALUES (?,?,?,?)",
+                             (f"delivery-{uuid4().hex}", attempt_id, evidence.model_dump_json(), self._now().isoformat()))
+            self._db.execute("UPDATE operations SET state=? WHERE operation_id=?", (state.model_dump_json(), operation["operation_id"]))
+            return state
 
     def observe(self, operation_id: str, evidence: Evidence, *, source_attempt_id: str | None = None) -> OperationState:
         """Fold what a status read reported about a write into that write's outcome (the contract's ``status_lookup``).
@@ -321,27 +317,20 @@ class Journal:
         Only a pending or terminal state word moves the outcome; anything else (an unknown word, a
         failed read) is recorded and changes nothing, so a status read can never invent an attempt.
         """
-        with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
-            try:
-                operation = self.operation(operation_id)
-                contract, state = operation["contract"], operation["state"]
-                if contract.kind != "write":
-                    raise JournalError("Only a write has an outcome a status read can report")
-                known = (contract.terminal_states - contract.undeclared_terminal_states) | contract.pending_states
-                if evidence.transport == "ok" and evidence.status in known:
-                    state = _reconcile(state, evidence, contract)
-                else:
-                    state.note(f"observed:{evidence.transport}:{evidence.status or evidence.error_code or ''}")
-                self._db.execute("INSERT INTO observations VALUES (?,?,?,?,?)",
-                                 (f"observation-{uuid4().hex}", operation_id, source_attempt_id, evidence.model_dump_json(), self._now().isoformat()))
-                self._db.execute("UPDATE operations SET state=? WHERE operation_id=?", (state.model_dump_json(), operation_id))
-                self._db.execute("COMMIT")
-                return state
-            except BaseException:
-                if self._db.in_transaction:
-                    self._db.execute("ROLLBACK")
-                raise
+        with self._transaction():
+            operation = self.operation(operation_id)
+            contract, state = operation["contract"], operation["state"]
+            if contract.kind != "write":
+                raise JournalError("Only a write has an outcome a status read can report")
+            known = (contract.terminal_states - contract.undeclared_terminal_states) | contract.pending_states
+            if evidence.transport == "ok" and evidence.status in known:
+                state = _reconcile(state, evidence, contract)
+            else:
+                state.note(f"observed:{evidence.transport}:{evidence.status or evidence.error_code or ''}")
+            self._db.execute("INSERT INTO observations VALUES (?,?,?,?,?)",
+                             (f"observation-{uuid4().hex}", operation_id, source_attempt_id, evidence.model_dump_json(), self._now().isoformat()))
+            self._db.execute("UPDATE operations SET state=? WHERE operation_id=?", (state.model_dump_json(), operation_id))
+            return state
 
     def observations(self, operation_id: str) -> list[dict]:
         rows = self._rows("SELECT * FROM observations WHERE operation_id=? ORDER BY rowid", operation_id)
