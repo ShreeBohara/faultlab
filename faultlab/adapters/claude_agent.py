@@ -355,6 +355,12 @@ class ClaudeAgentAdapter(BaseAdapter):
                         break
                     if self._done or self._failure is not None:
                         break
+        except CapExhausted:                                   # raised here, between messages: what was measured stands
+            raise
+        except (asyncio.CancelledError, Exception):
+            # Ctrl-C, the wall cap or a lost process: a turn may be in flight that no message will ever account for.
+            session.account(dollars=None)
+            raise
         finally:
             close = getattr(stream, "aclose", None)
             if close is not None:
