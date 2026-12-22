@@ -26,6 +26,7 @@ import json
 from pathlib import Path
 import sqlite3
 from threading import RLock
+from typing import NamedTuple
 from uuid import uuid4
 
 from effectsafe.contract import STORED, ToolContract
@@ -40,6 +41,14 @@ class JournalError(ValueError):
 class UnsafeResend(JournalError):
     """Re-sending could create a second effect: the provider cannot recognise the operation, or may have
     forgotten its key, and an earlier attempt may have acted."""
+
+
+class KeyedDispatch(NamedTuple):
+    """One recorded attempt and everything the request must carry (``Journal.dispatch_with_key``)."""
+    attempt_id: str
+    original_bytes: str
+    key: str | None               # None when the provider needs no key from the caller
+    key_placement: str | None     # "field": already in original_bytes; "header" or "directive": the caller must add it
 
 
 def _utc_now() -> datetime:
@@ -173,10 +182,24 @@ class Journal:
     def dispatch(self, operation_id: str) -> tuple[str, str]:
         """Journal an attempt and return ``(attempt_id, exact_bytes)``; the caller sends exactly those bytes.
 
+        Refused when the operation has a key that is not in those bytes, because sending them alone would
+        leave the provider nothing to recognise a resend by: use ``dispatch_with_key``.
+
         A second attempt of a write the provider cannot recognise is refused while an earlier
         attempt's effect is unknown. A keyed write may be resent, but once the provider may have
         forgotten its key only if no earlier attempt can have acted. A read may always be resent.
         """
+        sent = self._dispatch(operation_id, returns_key=False)
+        return sent.attempt_id, sent.original_bytes
+
+    def dispatch_with_key(self, operation_id: str) -> KeyedDispatch:
+        """Like ``dispatch``, for any operation, and also returns the key and where the contract says it goes.
+
+        With ``key_placement`` "header" or "directive" the caller must put ``key`` there itself, on every attempt.
+        """
+        return self._dispatch(operation_id, returns_key=True)
+
+    def _dispatch(self, operation_id: str, *, returns_key: bool) -> KeyedDispatch:
         with self._lock:
             # The safety check and the attempt record are one transaction: two concurrent dispatches of a
             # write the provider cannot recognise can never both pass the check.
@@ -184,6 +207,10 @@ class Journal:
             try:
                 operation = self.operation(operation_id)
                 contract, state = operation["contract"], operation["state"]
+                if operation["key"] is not None and contract.key_placement != "field" and not returns_key:
+                    where = f"goes in a {contract.key_placement}" if contract.key_placement else "is separate, and its contract does not say where it goes"
+                    raise JournalError(f"{operation['action']} on {operation['scope']}: the key {where}, so the bytes alone are not the whole "
+                                       "request; call dispatch_with_key, which also returns the key, and add it yourself")
                 if contract.kind == "write" and state.attempts and not contract.resend_is_identity_safe and state.effect_possibly_pending:
                     raise UnsafeResend(f"{operation['action']} on {operation['scope']}: an earlier attempt may have taken effect "
                                        f"and the provider cannot recognise a resend (outcome {state.outcome})")
@@ -209,7 +236,7 @@ class Journal:
                                      (attempt_id, operation["action"], operation["key"], now.isoformat()))
                 self._db.execute("UPDATE operations SET state=? WHERE operation_id=?", (state.model_dump_json(), operation_id))
                 self._db.execute("COMMIT")
-                return attempt_id, operation["original_bytes"]
+                return KeyedDispatch(attempt_id, operation["original_bytes"], operation["key"], contract.key_placement)
             except BaseException:
                 if self._db.in_transaction:
                     self._db.execute("ROLLBACK")

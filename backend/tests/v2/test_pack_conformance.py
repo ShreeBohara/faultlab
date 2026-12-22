@@ -125,7 +125,8 @@ def test_inconsistent_declarations_are_refused_at_construction():
     properties = PropertySet(checker_path="x.py", checker_digest="0" * 64,
                              properties=[PropertySpec(property_id="P1", title="t", family="false_report", severity="major")])
     read, write = ToolContract(name="get", kind="read"), ToolContract(name="put", kind="write", identity_scope="client_key",
-                                                                        mismatch_behavior="conflict", status_lookup="get")
+                                                                        mismatch_behavior="conflict", status_lookup="get",
+                                                                        key_placement="field")
     base = dict(pack_id="p/v1", version="1", description="", handler_factory=WorldHandler, intent_model=TrialPlan,
                 report_model=TrialPlan, allocate_intent=lambda fixture, namespace: {}, tools=(read, write), hooks=("h",),
                 fixtures=("f",), scenarios=(), properties=properties)

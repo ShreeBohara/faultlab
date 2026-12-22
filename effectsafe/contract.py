@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SerializationInfo, ValidationInfo, model_serializer, model_validator
 
-# Passed as validation context when the journal reads back a contract it already accepted (see ``_words_have_one_meaning``).
+# Passed as validation context when the journal reads back a contract it already accepted that today's checks may refuse.
 STORED = {"effectsafe_stored_contract": True}
 _STANDARD_WORDS = frozenset({"SUCCEEDED", "FAILED"})
 
@@ -19,6 +19,9 @@ class ToolContract(BaseModel):
     # How the provider recognises "the same operation": nothing (every call is a new effect), a
     # client-supplied key, a natural key in the payload, or a server-side task the client polls.
     identity_scope: Literal["none", "client_key", "natural_key", "server_task"] = "none"
+    # Where a client key travels. "field": in the payload as ``idempotency_key``, which the journal adds. "header" and
+    # "directive": outside the payload, so the caller adds it (``Journal.dispatch_with_key`` returns it). "natural": the
+    # payload itself identifies the operation. A write with a client key must name one of the first three.
     key_placement: Literal["header", "field", "directive", "natural"] | None = None
     key_retention_seconds: int | None = Field(default=None, ge=0)
     # What a replay with the same key does: replay the first result, conflict, create anew, or unknown.
@@ -44,6 +47,14 @@ class ToolContract(BaseModel):
     def undeclared_terminal_states(self) -> frozenset[str]:
         """Terminal words without a meaning: always empty, except on an operation an earlier version stored."""
         return self.terminal_states - self.success_states - self.failure_states
+
+    @model_validator(mode="after")
+    def _client_key_has_a_place(self, info: ValidationInfo):
+        if info.context != STORED and self.kind == "write" and self.identity_scope == "client_key" \
+                and self.key_placement not in ("field", "header", "directive"):
+            raise ValueError("A write with a client key must say where the key goes: key_placement is \"field\" (the journal puts it "
+                             "in the payload as idempotency_key), \"header\" or \"directive\" (you add it to the request)")
+        return self
 
     @model_validator(mode="after")
     def _words_have_one_meaning(self, info: ValidationInfo):

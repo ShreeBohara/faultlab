@@ -41,8 +41,8 @@ def test_a_reopened_journal_accepts_the_same_contract_whatever_order_its_sets_we
     with Journal(old_file, namespace="run") as journal:
         operation = journal.prepare(charge("lost"), CHARGE)
         assert operation["state"].outcome == UNKNOWN and operation["contract"] == CHARGE
-        attempt, sent = journal.dispatch("lost")
-        assert sent == operation["original_bytes"]
+        attempt, sent, key, _ = journal.dispatch_with_key("lost")
+        assert (sent, key) == (operation["original_bytes"], operation["key"])
         assert journal.deliver(attempt, Evidence(transport="ok", status="SUCCEEDED", receipt_id="r-9")).outcome == SUCCEEDED
         with pytest.raises(JournalError, match="contract cannot change"):
             journal.prepare(charge("lost"), CHARGE.model_copy(update={"mismatch_behavior": "conflict"}))
@@ -60,7 +60,7 @@ def test_an_old_operation_whose_words_were_never_declared_stays_readable_and_is_
         assert journal.observe("words", Evidence(transport="ok", status="PAID")).history == history + ["observed:ok:PAID"]
     edit(old_file, "words", "state", lambda state: state.update(outcome="UNKNOWN", unresolved=1, receipt_id=None, last_status=None))
     with Journal(old_file, namespace="run") as journal:
-        attempt, _ = journal.dispatch("words")
+        attempt = journal.dispatch_with_key("words").attempt_id
         assert journal.deliver(attempt, Evidence(transport="ok", status="PAID")).outcome == UNKNOWN
         assert journal.observe("words", Evidence(transport="ok", status="PAID")).unresolved == 2     # a status read adds no attempt
 
@@ -73,10 +73,10 @@ def test_a_key_an_earlier_version_sent_expires_counting_from_that_dispatch(old_f
     with Journal(old_file, namespace="run", clock=lambda: sent + timedelta(seconds=seconds)) as journal:
         journal.prepare(charge("expiring"), contract)
         if allowed:
-            journal.dispatch("expiring")
+            journal.dispatch_with_key("expiring")
         else:
             with pytest.raises(UnsafeResend, match="may have forgotten"):
-                journal.dispatch("expiring")
+                journal.dispatch_with_key("expiring")
 
 
 def test_a_file_that_cannot_be_written_can_still_be_read(old_file):
@@ -84,3 +84,13 @@ def test_a_file_that_cannot_be_written_can_still_be_read(old_file):
     with Journal(old_file) as journal:
         assert {o["operation_id"]: o["state"].attempts for o in journal.operations()} == {"lost": 1, "expiring": 1, "words": 1}
         assert len(journal.attempts("lost")) == len(journal.deliveries("lost")) == 1
+
+
+def test_an_old_operation_whose_key_had_no_declared_place_opens_and_continues_but_never_in_silence(old_file):
+    edit(old_file, "lost", "contract", lambda contract: contract.update(key_placement=None))
+    with Journal(old_file, namespace="run") as journal:
+        with pytest.raises(JournalError, match="does not say.*dispatch_with_key"):
+            journal.dispatch("lost")
+        sent = journal.dispatch_with_key("lost")
+        assert sent.key == journal.operation("lost")["key"] and sent.key_placement is None
+        assert journal.deliver(sent.attempt_id, Evidence(transport="ok", status="SUCCEEDED")).outcome == SUCCEEDED

@@ -18,7 +18,8 @@ never imports `faultlab` (the lab imports it). It is the legacy broker
   once every attempt so far was refused with an error that proves no effect: the provider never
   started the operation, so the new bytes are pinned instead; a client key the caller already
   placed in the payload is kept, otherwise one is derived);
-  `dispatch` records the attempt before the request leaves and returns the bytes to send;
+  `dispatch` records the attempt before the request leaves and returns the bytes to send
+  (`dispatch_with_key` returns the key as well);
   `deliver` folds evidence into the outcome; `observe` folds what a status read reported into
   the write it reports on (only a pending or terminal state word moves the outcome, so a status
   read can never invent an attempt). A resend is only ever the pinned bytes, and a write
@@ -38,14 +39,39 @@ never imports `faultlab` (the lab imports it). It is the legacy broker
   It never rewrites a label, a `write` gate ignores it, and a missing label never passes
   ([VIOLATION_GAP_DESIGN_2026-10-25.md](../VIOLATION_GAP_DESIGN_2026-10-25.md), option B.1).
 
+## Where the key goes
+
+A resend is safe only if the provider receives the key with every attempt. A write with `identity_scope="client_key"` must
+therefore say where its key goes; a contract that does not is **refused** when it is created.
+
+| `key_placement` | Who adds the key | How to send |
+|---|---|---|
+| `"field"` | The journal, in the payload, under the name `idempotency_key` | `attempt_id, body = journal.dispatch(op)` |
+| `"header"`, `"directive"` | **You**, on every attempt | `sent = journal.dispatch_with_key(op)` |
+
+```python
+sent = journal.dispatch_with_key("op-1")
+reply = http.post(url, content=sent.original_bytes, headers={"Idempotency-Key": sent.key})   # your provider's header name
+journal.deliver(sent.attempt_id, ...)
+```
+
+- Plain `dispatch` **refuses** an operation whose key is not in the bytes (`JournalError`, no attempt recorded), so the key
+  cannot be forgotten in silence.
+- `dispatch_with_key` works for every operation, with the same refusals as `dispatch`. `key` is `None` when there is none to
+  send: reads, natural keys and writes without a key.
+- **What it cannot do:** the journal hands you the key; it cannot see whether you sent it. The payload field is always called
+  `idempotency_key`. If your provider reads the key from a field with another name, `"field"` does not fit.
+- **Old files.** An operation stored under a contract that named no place still opens and continues, through
+  `dispatch_with_key` only. `prepare` cannot be repeated for it, because its contract can no longer be created.
+
 ## A provider's own words
 
 `SUCCEEDED` and `FAILED` mean what they say. If a provider ends an operation with other words, the contract says what each
 one means:
 
 ```python
-ToolContract(name="charge", kind="write", identity_scope="client_key", mismatch_behavior="replay",
-             terminal_states=frozenset({"PAID", "DECLINED"}),
+ToolContract(name="charge", kind="write", identity_scope="client_key", key_placement="header",
+             mismatch_behavior="replay", terminal_states=frozenset({"PAID", "DECLINED"}),
              success_states=frozenset({"PAID"}), failure_states=frozenset({"DECLINED"}))
 ```
 
@@ -120,6 +146,7 @@ only when its condition holds, never on a write gate; shape errors refused).
 
 `backend/tests/v2/test_effectsafe_long_operations.py`: thousands of checks, resends and reads, and a locked file.
 `backend/tests/v2/test_effectsafe_terminal_words.py`: declared, undeclared and contradictory words; unchanged fingerprints.
+`backend/tests/v2/test_effectsafe_key_placement.py`: a key outside the bytes is never left out in silence.
 `backend/tests/v2/test_effectsafe_key_expiry.py`: the boundary, what counts as the first dispatch, clocks, shared and natural keys.
 `backend/tests/v2/test_effectsafe_journal_files.py`: a journal file written by the version at `0689c4c` opens, accepts the same
 contract and continues. Contracts are compared as promises, not as text, because the order a set of words is written in changes
