@@ -655,6 +655,36 @@ def test_a_credential_is_recognised_by_its_shape_and_plain_words_stay():
         assert without_secrets(text) == text
 
 
+LONG = "a1b2" * 4
+
+
+@pytest.mark.parametrize("text", [
+    "api_key: {0}", "'apiKey': '{0}'", "x-api-key: {0}", "API key: {0}", "AWS_SECRET_ACCESS_KEY={0}", "aws_access_key_id = {0}", "client_secret={0}",
+    "access_token: {0}", "auth token: {0}", "refresh_token='{0}'", "X-Auth-Token: {0}", "password={0}", "passphrase: {0}", "private_key={0}",
+    "db-pass: {0}", "user bob, pass: {0}", "credentials={0}", "GITHUB_TOKEN={0}", "OPENAI_KEY='{0}'",                # these hide any value
+    "key: {1}", "token={1}", "invalid token: '{1}'", "openai_key: {1}", "signature={1}", "{{'key': '{1}'}}",          # these only one like a key
+    "Bearer {1}", "Basic dXNlcjpwYXNzd29yZA==", "sk-{1}", "sk-proj-{1}", "sk_live_{1}", "pk_test_{1}", "rk_live_{1}", "hf_{1}", "gho_{1}",
+    "github_pat_{1}", "glpat-{1}", "xoxb-{1}", "AIza{1}", "AKIA" + "IOSFODNN7EXAMPLE", "ASIA" + "IOSFODNNAEXAMPLE", "sk-abcd************wxyz",
+])
+def test_every_kind_of_credential_is_removed(text):
+    from faultlab.lab.session import without_secrets
+    shown = without_secrets(text.format("hunter2", LONG))
+    assert "[removed]" in shown and not any(part in shown for part in ("hunter2", LONG, "dXNl", "IOSFO", "wxyz")), shown
+
+
+@pytest.mark.parametrize("text", [
+    "max_tokens: 4096 > 1024, which is the maximum allowed number of output tokens", "No module named 'sklearn.linear_model'",
+    "skill_registry_lookup() missing 1 required positional argument", "missing key: 'order_id'", "Unexpected token: 'foo' at line 3",
+    "Bearer authentication needed", "basic configuration is missing", "tokens: 128000", "input_tokens=5120, output_tokens=77", "token_limit: 200000",
+    "MAX_TOKENS=4096", "sort_key: created_at", "invalid key: orders", "primary_key = id", "token: 12345678901234", "wrong signature: agent(task, other)",
+    "first pass: ok", "bypass: off", "ghost_writer_settings is not set", "ASIA_PACIFIC_REGION is not supported", "risk-assessment-2024-report failed",
+    "sk_learn_estimator is not fitted", "pk_orders_customer violates the constraint", "KeyError: 'token'", "monkey: banana", "hf_hub_download() failed",
+])
+def test_ordinary_words_stay_in_an_error(text):
+    from faultlab.lab.session import without_secrets
+    assert without_secrets(text) == text
+
+
 @pytest.mark.parametrize("name,value,secret", [
     ("DB_PASS", "hunter2", "hunter2"), ("DB_PWD", "hunter2", "hunter2"), ("REGISTRY_AUTH", "hunter2", "hunter2"), ("GITHUB_PAT", "hunter2", "hunter2"),
     ("SENTRY_DSN", "hunter2", "hunter2"), ("AZURE_CONNECTION_STRING", "hunter2", "hunter2"), ("SSH_PASSPHRASE", "hunter2", "hunter2"),
