@@ -12,7 +12,6 @@ import asyncio
 import concurrent.futures
 import contextvars
 import json
-import math
 import os
 from pathlib import Path
 import threading
@@ -20,12 +19,13 @@ import traceback
 from typing import Any
 
 from effectsafe import JournalError, UnsafeResend
-from faultlab.agents.briefs import TaskBrief
+from faultlab.agents.briefs import TaskBrief, shown
 from faultlab.lab.session import AgentError, CapExhausted, TrialSession
 
 MAX_REFUSED_CALLS = 10          # wrong or surplus calls an agent gets an answer to; the next one ends the trial
 TURNS = 8                       # the bookings checks give an agent this many turns, the last one for its report
 KERNEL_HTTP_ATTEMPTS = 18
+MAX_COUNT, MAX_DOLLARS = 10**12, 10**6     # the most one record_usage may add; more is a mistake in the agent's sums
 PYTHON = str(Path(os.__file__).parent)          # where Python's own modules are
 POLL_SECONDS = 0.5              # how often a waiting call looks whether the trial has ended meanwhile
 
@@ -93,12 +93,13 @@ class Task:
         """Optional: add what the agent has used since the last time. Leave ``dollars`` out when you do not know the cost.
 
         Without any call the record says "not measured". An agent that uses no model may say ``record_usage(dollars=0)``.
+        Naming a cost never ends the trial. Once the total is over the trial's money limit, the tools only ask for the report.
         """
         for name, value in (("model_calls", model_calls), ("input_tokens", input_tokens), ("output_tokens", output_tokens)):
-            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                raise ValueError(f"{name} must be a whole number, 0 or more, not {value!r}")
-        if dollars is not None and (isinstance(dollars, bool) or not isinstance(dollars, (int, float)) or not math.isfinite(dollars) or dollars < 0):
-            raise ValueError(f"dollars must be a number, 0 or more, or left out, not {dollars!r}")
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_COUNT:
+                raise ValueError(f"{name} must be a whole number from 0 to {MAX_COUNT}, not {shown(value)}")
+        if dollars is not None and (isinstance(dollars, bool) or not isinstance(dollars, (int, float)) or not 0 <= dollars <= MAX_DOLLARS):
+            raise ValueError(f"dollars must be a number from 0 to {MAX_DOLLARS}, or left out, not {shown(dollars)}")
         self._bridge.usage(dict(model_calls=model_calls, input_tokens=input_tokens, output_tokens=output_tokens, dollars=dollars))
 
     def __reduce__(self):
@@ -193,6 +194,8 @@ class Bridge:
         if problem is not None:
             known = isinstance(name, str) and any(tool.name == name for tool in self.brief.tools)
             return self._refuse(name, inputs, "INVALID_INPUT" if known else "UNKNOWN_TOOL", problem)
+        if self.session.over_dollar_cap:
+            return self._refuse(name, inputs, "MONEY_LIMIT", "The money limit of this trial is reached. Hand over your report now.")
         if self.made >= self.limits["tool_calls"]:
             return self._refuse(name, inputs, "TOOL_CALL_LIMIT", "You have used all your tool calls. Hand over your report now.")
         seen = len(self.session.observations)
@@ -239,10 +242,7 @@ class Bridge:
     async def _usage_on_lab(self, amounts: dict) -> tuple[None, str | None]:
         if self.over is not None:
             return None, f"{self.over}; nothing was recorded"
-        try:
-            self.session.report_usage(**amounts)
-        except CapExhausted as error:
-            return self._end(error)
+        self.session.report_usage(**amounts)
         return None, None
 
     def _end(self, error: Exception) -> tuple[None, str]:

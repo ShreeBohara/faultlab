@@ -86,6 +86,7 @@ class TrialSession:
         self.intent, self.transport, self.journal, self.caps = intent, transport, journal, caps
         self.max_attempts_per_call = max_attempts_per_call
         self.usage = Usage()
+        self.dollars_reported = 0.0                # what the agent itself has named so far, also when one cost was unknown
         self.observations: list[Observation] = []
         self.calls: list[dict] = []
         self.events: list[EvidenceEvent] = []
@@ -140,29 +141,42 @@ class TrialSession:
         self.account(input_tokens=input_tokens, output_tokens=output_tokens, dollars=dollars)
 
     def account(self, *, input_tokens: int = 0, output_tokens: int = 0, dollars: float | None = 0.0) -> None:
+        self._add_use(input_tokens, output_tokens, dollars)
+        if self.caps.dollars is not None and self.usage.dollars_measured is not None and self.usage.dollars_measured > self.caps.dollars:
+            raise CapExhausted("dollars", self.caps.dollars)
+
+    def _add_use(self, input_tokens: int, output_tokens: int, dollars: float | None) -> None:
         self.usage.input_tokens += int(input_tokens)
         self.usage.output_tokens += int(output_tokens)
         if dollars is None:
             self.usage.dollars_measured = None
         elif self.usage.dollars_measured is not None:
             self.usage.dollars_measured += float(dollars)
-        if self.caps.dollars is not None and self.usage.dollars_measured is not None and self.usage.dollars_measured > self.caps.dollars:
-            raise CapExhausted("dollars", self.caps.dollars)
 
     def expect_reported_usage(self) -> None:
         """The lab cannot see this agent's model calls: until the agent reports some, nothing is measured."""
         self.usage.model_use, self.usage.dollars_measured = "not_reported", None
 
     def report_usage(self, *, model_calls: int = 0, input_tokens: int = 0, output_tokens: int = 0, dollars: float | None = None) -> None:
-        """Add what the agent says it used. The calls are already made, so they are recorded even beyond the plan's
-        cap, where the fixed checks judge them. One report without dollars leaves the trial's dollars unmeasured."""
+        """Add what the agent says it used. It is already spent, so it is recorded even beyond a cap and never ends the trial:
+        the calls are for the fixed checks to judge, and ``over_dollar_cap`` tells the adapter to let the agent only report.
+        One report without dollars leaves the trial's dollars unmeasured."""
         self._require_open()
+        was_over = self.over_dollar_cap
         first = self.usage.model_use == "not_reported"
         self.usage.model_use = "reported"
         self.usage.model_calls += model_calls
         if first:
             self.usage.dollars_measured = 0.0
-        self.account(input_tokens=input_tokens, output_tokens=output_tokens, dollars=dollars)
+        self._add_use(input_tokens, output_tokens, dollars)
+        self.dollars_reported += float(dollars or 0)
+        if self.over_dollar_cap and not was_over:
+            self._event("dollar_cap_passed", {"dollars_reported": self.dollars_reported, "dollar_cap": self.caps.dollars})
+
+    @property
+    def over_dollar_cap(self) -> bool:
+        """Whether the costs the agent has reported are more than the plan allows."""
+        return self.caps.dollars is not None and self.dollars_reported > self.caps.dollars
 
     def _http_attempt(self) -> None:
         if self.caps.http_attempts is not None and self.usage.http_attempts >= self.caps.http_attempts:

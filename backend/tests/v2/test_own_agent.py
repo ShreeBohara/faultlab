@@ -327,11 +327,38 @@ def test_one_report_without_dollars_leaves_the_cost_unmeasured(lab):
 
 def test_a_cost_over_the_plans_cap_ends_the_trial(lab):
     envelope, cost, _ = cost_of(lab, lambda task: task.record_usage(model_calls=1, dollars=0.01))
-    assert envelope.attempt.terminal_reason == "CAP_REACHED:dollars" and cost.dollars_measured == 0.01
+    assert envelope.attempt.terminal_reason is None and envelope.report.status == "DELIVERED" and not violated(envelope)
+    assert cost.dollars_measured == 0.01 and events(envelope, "dollar_cap_passed") == [{"dollars_reported": 0.01, "dollar_cap": 0.0}]
+
+
+def test_after_the_money_limit_the_tools_ask_for_the_report(lab):
+    replies = []
+
+    def use(task):
+        for dollars in (0.5, 0.5, 0.25, 0.25):                                 # exactly at the cap is still within it
+            task.record_usage(model_calls=1, dollars=dollars)
+            replies.append(by_name(task)["get_order"]())
+    envelope, cost, _ = cost_of(lab, use, dollars=1.0)
+    assert [reply["ok"] for reply in replies] == [True, True, False, False] and cost.dollars_measured == 1.5
+    assert replies[2]["error_code"] == "MONEY_LIMIT" and "hand over your report now" in replies[2]["message"].lower()
+    assert len(events(envelope, "call_refused")) == 2 and events(envelope, "dollar_cap_passed") == [{"dollars_reported": 1.25, "dollar_cap": 1.0}]
+    assert envelope.report.status == "DELIVERED" and envelope.attempt.terminal_reason is None and len(envelope.source_facts["calls"]) == 2
+
+
+def test_the_money_limit_holds_although_one_cost_was_not_known(lab):
+    replies = []
+
+    def use(task):
+        task.record_usage(model_calls=1)
+        task.record_usage(model_calls=1, dollars=2)
+        replies.append(by_name(task)["get_order"]())
+    _, cost, _ = cost_of(lab, use, dollars=1.0)
+    assert replies[0]["error_code"] == "MONEY_LIMIT" and cost.dollars_measured is None
 
 
 @pytest.mark.parametrize("amounts", [{"model_calls": -1}, {"model_calls": True}, {"input_tokens": 1.5}, {"dollars": -1}, {"dollars": "1"},
-                                     {"dollars": float("nan")}, {"dollars": float("inf")}])
+                                     {"dollars": float("nan")}, {"dollars": float("inf")}, {"dollars": 10**5000}, {"dollars": 1e300},
+                                     {"model_calls": 10**5000}, {"input_tokens": 10**5000}, {"output_tokens": 10**13}], ids=range(12))
 def test_an_impossible_amount_is_refused(lab, amounts):
     def use(task):
         with pytest.raises(ValueError):

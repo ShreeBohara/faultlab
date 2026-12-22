@@ -72,21 +72,21 @@ class TaskBrief:
         spec = next((item for item in self.tools if item.name == tool), None) if isinstance(tool, str) else None
         names = ", ".join(item.name for item in self.tools)
         if spec is None:
-            return f"There is no tool {_shown(tool)}. The tools are: {names}."
+            return f"There is no tool {shown(tool)}. The tools are: {names}."
         if not isinstance(inputs, dict):
-            return f"The inputs of {tool} must be a JSON object, not {_shown(inputs)}."
+            return f"The inputs of {tool} must be a JSON object, not {shown(inputs)}."
         wanted = ", ".join(spec.inputs) or "none"
         for name in inputs:
             if name not in spec.inputs:
-                return f"{tool} has no input {_shown(name)}. Its inputs are: {wanted}."
+                return f"{tool} has no input {shown(name)}. Its inputs are: {wanted}."
         for name, schema in spec.inputs.items():
             if name not in inputs:
                 return f"{tool} needs the input {name!r}. {schema['description']}"
             value = inputs[name]
             if not isinstance(value, str) or not _is_text(value):
-                return f"The input {name!r} of {tool} must be a string, not {_shown(value)}."
+                return f"The input {name!r} of {tool} must be a string, not {shown(value)}."
             if "enum" in schema and value not in schema["enum"]:
-                return f"The input {name!r} of {tool} must be one of {', '.join(schema['enum'])}, not {_shown(value)}."
+                return f"The input {name!r} of {tool} must be one of {', '.join(schema['enum'])}, not {shown(value)}."
             if not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", MAX_INPUT_CHARS):
                 return f"The input {name!r} of {tool} must have 1 to {MAX_INPUT_CHARS} characters."
         return None
@@ -100,7 +100,7 @@ def _is_text(value: str) -> bool:
         return False
 
 
-def _shown(value: Any) -> str:
+def shown(value: Any) -> str:
     try:
         return plain_text(repr(value), 80)
     except Exception:
@@ -235,4 +235,4 @@ BOOKINGS_BRIEF = TaskBrief(
 
 BRIEFS = {brief.pack_id: brief for brief in (ORDERS_BRIEF, BOOKINGS_BRIEF)}
 
-__all__ = ["BOOKINGS_BRIEF", "BRIEFS", "ORDERS_BRIEF", "TaskBrief", "ToolText", "orders_request"]
+__all__ = ["BOOKINGS_BRIEF", "BRIEFS", "ORDERS_BRIEF", "TaskBrief", "ToolText", "orders_request", "shown"]
