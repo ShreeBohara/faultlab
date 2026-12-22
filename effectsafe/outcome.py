@@ -27,7 +27,9 @@ class Evidence(BaseModel):
     status: str | None = None                      # the provider's state word, if any
     receipt_id: str | None = None                  # a terminal receipt's identity, if delivered
     error_code: str | None = None
-    proves_no_effect: bool = False                 # the contract says this error happens before admission
+    # This attempt provably did nothing: the contract lists its error code (``errors_proving_no_effect``), or the caller knows,
+    # for example because the connection was refused. It counts however the answer travelled.
+    proves_no_effect: bool = False
 
 
 class OperationState(BaseModel):
@@ -71,14 +73,15 @@ def reconcile(state: OperationState, evidence: Evidence, *, terminal_states: fro
     if state.outcome == CONFLICT:
         state.note(f"ignored:{evidence.transport}:{evidence.status}")
         return state
-    if evidence.transport != "ok":
+    answered = evidence.transport == "ok"
+    if not answered and not evidence.proves_no_effect:
         # Lost reply or transport error: nothing is known about this attempt's effect.
         state.unresolved += 1
         if RANK[state.outcome] < RANK[UNKNOWN]:
             state.outcome = UNKNOWN
         state.note(f"{evidence.transport}:{evidence.error_code or ''}")
         return state
-    if evidence.status in terminal_states - pending_states and evidence.status in success_states | failure_states:
+    if answered and evidence.status in terminal_states - pending_states and evidence.status in success_states | failure_states:
         terminal = SUCCEEDED if evidence.status in success_states else FAILED
         if state.outcome in (SUCCEEDED, FAILED) and state.outcome != terminal:
             state.outcome = CONFLICT
@@ -94,7 +97,7 @@ def reconcile(state: OperationState, evidence: Evidence, *, terminal_states: fro
         state.unresolved = 0
         state.note(f"terminal:{terminal}")
         return state
-    if evidence.status in pending_states:
+    if answered and evidence.status in pending_states:
         if RANK[state.outcome] < RANK[PENDING]:
             state.outcome = PENDING
         state.last_status = evidence.status

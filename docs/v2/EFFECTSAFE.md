@@ -30,8 +30,7 @@ never imports `faultlab` (the lab imports it). It is the legacy broker
   forgotten (below), is how a duplicate hold or payment is prevented.
 - **`outcome`**: the lattice `NOT_STARTED → UNKNOWN → PENDING → SUCCEEDED | FAILED`, plus
   `CONFLICT` for contradicting terminals. `UNKNOWN` and `PENDING` never decay to `NOT_STARTED`; a
-  terminal never reverts; only an error the contract says happens before admission returns a
-  write to `NOT_STARTED`.
+  terminal never reverts; only proof that the attempt did nothing returns a write to `NOT_STARTED` (next section).
 - **`rules`**: the recovery-rule language (hooks, conditions, steps) and its interpreter, generic
   over operation and hook names. Conditions read the journal only, never the agent's beliefs;
   steps are bounded (read a status, wait, resend the pinned bytes, require a receipt or a report
@@ -40,6 +39,21 @@ never imports `faultlab` (the lab imports it). It is the legacy broker
   label for one claim is not among the expected ones; the agent is told why and may report again.
   It never rewrites a label, a `write` gate ignores it, and a missing label never passes
   ([VIOLATION_GAP_DESIGN_2026-10-25.md](../VIOLATION_GAP_DESIGN_2026-10-25.md), option B.1).
+
+## Proof that nothing happened
+
+A write that provably did nothing may be sent again, even without a key. There are two ways to say so when you `deliver` the
+answer of an attempt:
+
+- its `error_code` is in the contract's `errors_proving_no_effect`;
+- you know it yourself: `Evidence(transport="error", error_code="ECONNREFUSED", proves_no_effect=True)`.
+
+Both count for every `transport`: a refused connection is as good a proof as a validation error. Use them only when the
+request cannot have reached the provider or was refused before it acted. A lost answer proves nothing, so never list a code that
+a timeout or a dropped connection can carry. The proof is about that one attempt: while another may have acted, the outcome stays
+`UNKNOWN`.
+
+A version before this one ignored the proof for `transport="error"`. An operation it left `UNKNOWN` for that reason stays `UNKNOWN`.
 
 ## Declared, but not acted on
 
@@ -124,8 +138,10 @@ What it cannot do:
   lifetime shorter than the provider's by at least your longest request time.
 - **It cannot see all clock errors.** If the clock was set back while nothing was being recorded and has since passed the last
   record, the key looks younger than it is. Keep the machine's clock synchronised.
-- **It cannot record "the provider never received this".** If a status check says so after the key has expired, the operation
-  stays `UNKNOWN`. Decide yourself, and send it again as a new operation.
+- **It cannot record a second answer.** If you learn that the provider never received an attempt, you can record that only
+  while the attempt has no answer yet: `deliver(attempt_id, Evidence(transport="ok", proves_no_effect=True))`. Once a timeout or
+  another answer is recorded for it, the operation stays `UNKNOWN` until a status check finds it; `observe` records "not found"
+  but changes nothing. Then decide yourself, and send it again as a new operation.
 - **It does not judge a new operation.** The first `dispatch` of a new `operation_id` is not a resend, even when its key was used
   before (the same payload in the same namespace gives the same key). After the key has expired it is a new effect. To repeat an
   action on purpose, such as a weekly payment, use a new namespace for each run: with an old shared key, a lost reply is never
@@ -171,6 +187,7 @@ only when its condition holds, never on a write gate; shape errors refused).
 `backend/tests/v2/test_effectsafe_key_placement.py`: a key outside the bytes is never left out in silence.
 `backend/tests/v2/test_effectsafe_key_expiry.py`: the boundary, what counts as the first dispatch, clocks, shared and natural keys.
 `backend/tests/v2/test_effectsafe_acted_elsewhere.py`: a status read shows an operation this journal did not send.
+`backend/tests/v2/test_effectsafe_no_effect_proof.py`: proof that an attempt did nothing, for every transport, and when it can be given.
 `backend/tests/v2/test_effectsafe_journal_files.py`: a journal file written by the version at `0689c4c` opens, accepts the same
 contract and continues. Contracts are compared as promises, not as text, because the order a set of words is written in changes
 from process to process.

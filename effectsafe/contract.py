@@ -37,7 +37,9 @@ class ToolContract(BaseModel):
     # Matched exactly, case included.
     success_states: frozenset[str] = frozenset({"SUCCEEDED"})
     failure_states: frozenset[str] = frozenset({"FAILED"})
-    errors_proving_no_effect: frozenset[str] = frozenset()   # e.g. a 400 validation before admission
+    # Error codes that prove the attempt did nothing, whether the provider answered with them (a validation error before
+    # admission) or your client reported them (a refused connection). Never list a code that a lost answer can have.
+    errors_proving_no_effect: frozenset[str] = frozenset()
     # Only meaningful when identity_scope != none. effectsafe records it and does not act on it: it never retries by itself,
     # and the only errors that change what ``dispatch`` allows are those in ``errors_proving_no_effect``.
     retry_safe_errors: frozenset[str] = frozenset()
