@@ -98,16 +98,19 @@ The owner chose "fixes, then release" on 2026-12-21.
    left of each are in [the release note](docs/ADR_RELEASE_0_1_2026-12-21.md#7-work-packages). It needs no model spend.
    - Done, apart from the list there: installable (1), bring your agent (2), `effectsafe` repairs (4), fast checks (6).
    - Next, at the same time, because they own different files: honest fingerprints (3), and run and report (5).
+     Beside them, in its own chat: the bookings journal defect (below).
    - Then the guide (7), then the release (8).
 3. **Beside step 2: rebuild the dashboard on the new engine** (§6), starting with the audit. It waits until the owner's Mac is less
    busy.
 4. **A small paid test: does explaining the label in the instructions work as well as the repair rule?** Proposed. It
    needs the owner's money approval first.
-5. **Bookings repair study 1** ([plan](docs/v2/BOOKINGS_REPAIR_PLAN.md), accepted 2026-11-25) waits for the result of step 4.
-   Each paid step needs its own OK. Steps 4 and 5 also need a fresh price check first (§10).
+5. **Bookings repair study 1** ([plan](docs/v2/BOOKINGS_REPAIR_PLAN.md), accepted 2026-11-25) waits for the result of step 4
+   and for the fix of the bookings journal (step 2). Each paid step needs its own OK. Steps 4 and 5 also need a fresh price check first (§10).
 
 **Known defects outside the release** (the release note says which ones block 0.1):
 - *Before the next paid study:*
+  - on bookings, the lab's journal keeps a write as `UNKNOWN` after a clear answer, so repair rules and the Mechanic get a wrong
+    picture. Verdicts, the oracle and all orders results are not affected. This one is also fixed before 0.1 (step 2);
   - a stopped batch cannot be resumed; its trials stay `READY`;
   - a cancelled `claude-code:` model call leaves its program running;
   - JSON `true` as a price is read as $1 per million tokens;
@@ -268,7 +271,8 @@ The owner chose "fixes, then release" on 2026-12-21.
 ## Change log (newest first)
 
 - 2026-12-22: all branches of the first wave merged locally: the price check, honest runs, and release packages 1, 2, 4 and 6.
-  Added the price dates, the defects to fix before the next paid study, and how a package is checked.
+  Added the price dates, the defects to fix before the next paid study (one of them new: the bookings journal), and how a package
+  is checked.
 - 2026-12-21: the owner accepted the plan for 0.1 with both tasks. The names `faultlab` and `effectsafe` are not taken on PyPI.
   Release packages 1 and 4 started.
 - 2026-12-21: the owner chose "fixes, then release". Added the plan for 0.1; corrected the adapter list and the unseen-case
