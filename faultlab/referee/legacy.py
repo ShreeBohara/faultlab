@@ -11,12 +11,14 @@ on purpose, so the dependency is visible in one place.
 An installed ``faultlab`` has no ``backend/``. Its wheel carries byte-for-byte copies of the checker and
 the two contract files it needs, under the private package ``_orders_checks`` (see ``pyproject.toml``).
 The copied checker still says ``import app...``; here, and for that one module only, the name means the
-private package. A package called ``app`` in the user's own project is neither used nor touched.
+private package. A package called ``app`` in the user's own project is neither used nor touched. All three files are
+compared with their pinned sha256 before they run. A checkout has its one copy in ``backend/`` and refuses a private folder.
 """
 
 from __future__ import annotations
 
 import builtins
+from hashlib import sha256
 from importlib import import_module
 from importlib.util import find_spec, module_from_spec
 from pathlib import Path
@@ -32,7 +34,15 @@ from faultlab.lab.worker import ScoringContext, Verdict
 
 PACK_ID = "orders.upgrade_then_confirm/v1"
 PACKAGED = "faultlab.referee._orders_checks"         # exists in an installed package only, never in the repository
+# sha256 of the three copied files, in the order they load. The contracts are pinned like the checker: they carry its
+# verdicts, so a changed one could turn a failed check into a passed one under the right checker's name.
+PACKAGED_DIGESTS = {
+    "contracts/task_text.py": "859c830c2e0ef4198f4de9b00ca0fa8debe92976c42dd8b542130ff653b66eb7",
+    "contracts/models.py": "d0e2f5d63991adb744a8c1b14fe1e222bb4f2546cf632cbe21e643de583a318e",
+    "referee/checks.py": "19de811c96473eb47d41974c881df06d8dca5191df4e7e0b17cbab2b421f8c2e",
+}
 _packaged_lock = RLock()
+_packaged_modules = None                              # (contracts, checker) once loaded
 
 
 def _import_for_packaged_checker(name, globals=None, locals=None, fromlist=(), level=0):
@@ -46,38 +56,57 @@ def _import_for_packaged_checker(name, globals=None, locals=None, fromlist=(), l
 
 
 def _packaged():
-    """The contracts and the checker copied into the wheel. Never falls back to another ``app``."""
-    name = f"{PACKAGED}.referee.checks"
+    """The contracts and the checker copied into the wheel, each only if it is the pinned file. Never another ``app``.
+
+    What runs is compiled from the very bytes that were compared, so neither a stale ``.pyc`` nor a module somebody
+    imported earlier can stand in for them.
+    """
+    global _packaged_modules
     with _packaged_lock:
+        if _packaged_modules is not None:
+            return _packaged_modules
+        names = {path: f"{PACKAGED}.{path.removesuffix('.py').replace('/', '.')}" for path in PACKAGED_DIGESTS}
         try:
-            models = import_module(f"{PACKAGED}.contracts.models")
-            if name not in sys.modules:
-                spec = find_spec(name)
-                if spec is None:
-                    raise ImportError("the checker is missing from the package")
-                checks = module_from_spec(spec)
-                # The import statement looks ``__import__`` up in the module's own builtins, so this reaches no other module.
-                checks.__dict__["__builtins__"] = {**vars(builtins), "__import__": _import_for_packaged_checker}
-                sys.modules[name] = checks
-                try:
-                    spec.loader.exec_module(checks)
-                except BaseException:
-                    del sys.modules[name]
-                    raise
-        except ImportError as error:
+            sources = {}
+            for path, pinned in PACKAGED_DIGESTS.items():
+                spec = find_spec(names[path])
+                data = None if spec is None or spec.origin is None else spec.loader.get_data(spec.origin)
+                if data is None or sha256(data).hexdigest() != pinned:
+                    raise IntegrityError(f"The packaged orders checks are damaged: {path} is "
+                                         f"{'missing' if data is None else 'not the pinned file'}. Install faultlab again.")
+                sources[path] = spec, data
+            modules = {}
+            try:
+                for path, (spec, data) in sources.items():
+                    module = modules[path] = module_from_spec(spec)
+                    if path == "referee/checks.py":
+                        # The import statement looks ``__import__`` up in the module's own builtins, so this reaches no other module.
+                        module.__dict__["__builtins__"] = {**vars(builtins), "__import__": _import_for_packaged_checker}
+                    sys.modules[spec.name] = module
+                    exec(compile(data, spec.origin, "exec", dont_inherit=True), module.__dict__)
+                    setattr(import_module(spec.parent), spec.name.rpartition(".")[2], module)
+            except BaseException:
+                for path in modules:
+                    sys.modules.pop(names[path], None)
+                raise
+        except (ImportError, OSError) as error:
             raise IntegrityError(f"The packaged orders checks cannot be loaded: {error}") from error
-        return models, sys.modules[name]
+        _packaged_modules = modules["contracts/models.py"], modules["referee/checks.py"]
+        return _packaged_modules
 
 
 def _legacy():
+    backend = Path(__file__).resolve().parents[2] / "backend"
     if find_spec(PACKAGED) is not None:
+        if (backend / "app" / "referee").is_dir():
+            raise IntegrityError("This is a repository checkout, but it also holds the private folder that only an installed package has: "
+                                 "delete faultlab/referee/_orders_checks")
         return _packaged()
     try:
         from app.contracts import models
         from app.referee import checks
     except ImportError:
         # Running from the repository (python -m faultlab): the legacy package lives under backend/.
-        backend = Path(__file__).resolve().parents[2] / "backend"
         if not (backend / "app" / "referee").is_dir():
             raise IntegrityError("The legacy orders referee is unavailable: no backend/app beside this package") from None
         if str(backend) not in sys.path:
