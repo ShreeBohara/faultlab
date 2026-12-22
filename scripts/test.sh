@@ -13,9 +13,10 @@ ALL_STAGES="backend frontend build browser"
 # Not in ALL_STAGES, run only when named:
 #   core, slow1 to slow5   the backend stage in six pieces that share no test and leave none out
 #   bookings               the September bookings task's own tests (taskpacks/)
+#   scripts                the tests of four experiment runners (scripts/tests), all but the eight named below
 #   experiments            the research experiment tests (tests/experiments)
 SLOW_PARTS=5
-OPTIONAL_STAGES="core slow1 slow2 slow3 slow4 slow5 bookings experiments"
+OPTIONAL_STAGES="core slow1 slow2 slow3 slow4 slow5 bookings scripts experiments"
 run_backend() { cd "$ROOT/backend" && "$ROOT/.venv/bin/python" -m pytest; }
 run_core() { cd "$ROOT/backend" && "$ROOT/.venv/bin/python" -m pytest -m "not experiment and not slow"; }
 # Part N holds what is marked slow(part=N) and is in no earlier part. The last part takes every slow test that is left,
@@ -33,6 +34,19 @@ run_slow4() { run_slow 4; }
 run_slow5() { run_slow 5; }
 # -B: these tests write no bytecode into the repository (taskpacks/bookings_move_with_hold/README.md).
 run_bookings() { cd "$ROOT" && "$ROOT/.venv/bin/python" -B -m pytest taskpacks/bookings_move_with_hold/tests; }
+# Left out: these expect a paid run to be refused when the settings carry no verified price. Since 2026-10-10 (be2a558)
+# the price table in backend/app/providers/pricing.json supplies the same verified price instead, so the run is priced and
+# not refused. Details: docs/v2/TEST_TRIAGE.md.
+run_scripts() {
+  local runner change leave_out=()
+  local refused="scripts/tests/test_runtime_replication.py::test_unpriced_mismatched_or_underfunded_run_is_refused"
+  for runner in run_runtime_replication.py run_service_reliability.py; do
+    for change in change0 change1 change2 change4; do
+      leave_out+=(--deselect "${refused}[$runner-$change]")
+    done
+  done
+  cd "$ROOT/backend" && "$ROOT/.venv/bin/python" -m pytest ../scripts/tests "${leave_out[@]}"
+}
 run_experiments() { cd "$ROOT/backend" && "$ROOT/.venv/bin/python" -m pytest -m experiment tests/experiments; }
 run_frontend() { cd "$ROOT/frontend" && npm test; }
 run_build() { cd "$ROOT/frontend" && npm run build; }

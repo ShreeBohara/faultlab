@@ -52,7 +52,7 @@ jobs:
         run: ./scripts/test.sh ${{ matrix.stage }}
 
   bookings:
-    name: September bookings task tests
+    name: September bookings and experiment script tests
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -67,8 +67,8 @@ jobs:
           python-version: "3.12"
       - name: Install locked backend dependencies
         run: ./scripts/setup.sh --backend-only
-      - name: Run the September bookings task's own tests
-        run: ./scripts/test.sh bookings
+      - name: Run the September bookings task's own tests and the tests in scripts/tests
+        run: ./scripts/test.sh bookings scripts
 
   # Builds both wheels, installs them outside the repository and scores both tasks from the install.
   install:
