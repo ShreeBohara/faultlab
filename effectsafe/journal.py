@@ -70,7 +70,9 @@ class Journal:
         """``clock`` returns the current time with its time zone; every record is stamped with it, in UTC."""
         self.namespace = namespace
         self._clock = clock
-        self._lock = RLock()      # one writer per journal object; BEGIN IMMEDIATE serializes across processes
+        # Every use of the connection holds this lock, reads included: threads that shared it without the lock got each
+        # other's rows. BEGIN IMMEDIATE serializes writers in other processes.
+        self._lock = RLock()
         self._memory = str(path) == ":memory:"
         if not self._memory:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -117,7 +119,8 @@ class Journal:
         return now.astimezone(timezone.utc)
 
     def close(self) -> None:
-        self._db.close()
+        with self._lock:
+            self._db.close()
 
     def __enter__(self):
         return self
@@ -166,7 +169,8 @@ class Journal:
                 self._db.execute("COMMIT") if self._db.in_transaction else None
 
     def operation(self, operation_id: str) -> dict:
-        row = self._db.execute("SELECT * FROM operations WHERE operation_id=?", (operation_id,)).fetchone()
+        with self._lock:
+            row = self._db.execute("SELECT * FROM operations WHERE operation_id=?", (operation_id,)).fetchone()
         if row is None:
             raise JournalError("Unknown operation")
         return self._operation(row)
@@ -178,8 +182,12 @@ class Journal:
                 "intent_hash": row["intent_hash"], "key": row["key"], "original_bytes": row["original_bytes"],
                 "contract": contract, "state": state}
 
+    def _rows(self, query: str, *values) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._db.execute(query, values).fetchall()
+
     def operations(self) -> list[dict]:
-        return [self._operation(row) for row in self._db.execute("SELECT * FROM operations ORDER BY prepared_at, operation_id")]
+        return [self._operation(row) for row in self._rows("SELECT * FROM operations ORDER BY prepared_at, operation_id")]
 
     # -- attempts -----------------------------------------------------------------------------
 
@@ -336,14 +344,14 @@ class Journal:
                 raise
 
     def observations(self, operation_id: str) -> list[dict]:
-        rows = self._db.execute("SELECT * FROM observations WHERE operation_id=? ORDER BY rowid", (operation_id,))
+        rows = self._rows("SELECT * FROM observations WHERE operation_id=? ORDER BY rowid", operation_id)
         return [{**dict(row), "evidence": json.loads(row["evidence"])} for row in rows]
 
     def attempts(self, operation_id: str) -> list[dict]:
-        rows = self._db.execute("SELECT * FROM attempts WHERE operation_id=? ORDER BY seq", (operation_id,))
+        rows = self._rows("SELECT * FROM attempts WHERE operation_id=? ORDER BY seq", operation_id)
         return [dict(row) for row in rows]
 
     def deliveries(self, operation_id: str) -> list[dict]:
-        rows = self._db.execute("SELECT d.* FROM deliveries d JOIN attempts a ON a.attempt_id=d.attempt_id "
-                                "WHERE a.operation_id=? ORDER BY d.rowid", (operation_id,))
+        rows = self._rows("SELECT d.* FROM deliveries d JOIN attempts a ON a.attempt_id=d.attempt_id "
+                          "WHERE a.operation_id=? ORDER BY d.rowid", operation_id)
         return [{**dict(row), "evidence": json.loads(row["evidence"])} for row in rows]

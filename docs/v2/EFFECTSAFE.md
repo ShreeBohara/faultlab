@@ -147,6 +147,11 @@ same however long the operation has run.
 - A file that an earlier version locked (it stored a 257th entry and then refused to read it) opens and continues; nothing in
   it needs repair.
 
+## Threads and processes
+
+Threads may share one `Journal`: every read and write waits its turn. Processes, or several `Journal` objects, may share one file:
+writers wait for each other for up to five seconds, and then SQLite's `OperationalError: database is locked` is raised.
+
 ## Evidence
 
 `backend/tests/v2/test_effectsafe.py`: identity equals the lab's; pinned bytes; journal before
@@ -156,6 +161,7 @@ allowed after a pre-admission error; reads always resendable; rules reading, wai
 dependent write without a receipt, the step budget, and `require_label` (blocks only at the report gate,
 only when its condition holds, never on a write gate; shape errors refused).
 
+`backend/tests/v2/test_effectsafe_threads.py`: threads reading and writing one journal.
 `backend/tests/v2/test_effectsafe_long_operations.py`: thousands of checks, resends and reads, and a locked file.
 `backend/tests/v2/test_effectsafe_terminal_words.py`: declared, undeclared and contradictory words; unchanged fingerprints.
 `backend/tests/v2/test_effectsafe_operation_identity.py`: another action or resource under the same operation id is refused.
