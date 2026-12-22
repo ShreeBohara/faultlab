@@ -468,6 +468,8 @@ _SECRETS = (
     (re.compile(rf"(?i)((?:key|token|signature)(?:[_-][\w-]{{0,40}})?['\"]?\s*[:=]\s*){_LIKE_A_KEY}"), r"\1[removed]"),
     (re.compile(r"\b(?:sk|pk|rk|hf)[-_](?=[\w*.-]*[\d*])[\w*.-]{12,}"), "[removed]"),
     (re.compile(r"\b(?:gh[pousr]_|github_pat_|glpat-|xox[a-z]-|AIza)[\w*.-]{12,}|\b(?:AKIA[A-Z\d*]{12,}|ASIA[A-Z\d]{16}\b)"), "[removed]"),
+    (re.compile(r"\b(?:hf_[A-Za-z\d]{30,}|[spr]k_(?:live|test)_[A-Za-z\d]{10,})"), "[removed]"),        # these may be letters only
+    (re.compile(r"\b(?:gsk_|xai-|pplx-|nvapi-|r8_|wandb_v1_)[\w-]{30,}"), "[removed]"),              # model providers' keys: 37 characters and more
     (re.compile(r"\beyJ[\w-]+\.[\w-]+\.[\w-]*"), "[removed]"),                                      # a signed web token
 )
 

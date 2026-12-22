@@ -693,6 +693,20 @@ def test_every_kind_of_credential_is_removed(text):
     assert "[removed]" in shown and not any(part in shown for part in ("hunter2", LONG, "dXNl", "IOSFO", "wxyz")), shown
 
 
+LETTERS = "qWmZ" * 20            # a real key can be without any digit
+
+
+@pytest.mark.parametrize("sentence", ["Error 401: {} was refused", "Invalid token {} for this model", "token: {}", "key={}", "('{}')"])
+@pytest.mark.parametrize("prefix,length", [
+    ("hf_", 34), ("sk_live_", 24), ("sk_test_", 10), ("rk_live_", 24), ("rk_test_", 24), ("pk_live_", 24), ("pk_test_", 24),
+    ("gsk_", 52), ("xai-", 80), ("pplx-", 48), ("nvapi-", 64), ("r8_", 37), ("wandb_v1_", 77),
+])
+def test_a_providers_key_of_letters_only_is_removed(sentence, prefix, length):
+    from faultlab.lab.session import without_secrets
+    shown = without_secrets(sentence.format(prefix + LETTERS[:length]))
+    assert "[removed]" in shown and "qWmZ" not in shown, shown
+
+
 @pytest.mark.parametrize("text", [
     "max_tokens: 4096 > 1024, which is the maximum allowed number of output tokens", "No module named 'sklearn.linear_model'",
     "skill_registry_lookup() missing 1 required positional argument", "missing key: 'order_id'", "Unexpected token: 'foo' at line 3",
@@ -700,6 +714,7 @@ def test_every_kind_of_credential_is_removed(text):
     "MAX_TOKENS=4096", "sort_key: created_at", "invalid key: orders", "primary_key = id", "token: 12345678901234", "wrong signature: agent(task, other)",
     "first pass: ok", "bypass: off", "ghost_writer_settings is not set", "ASIA_PACIFIC_REGION is not supported", "risk-assessment-2024-report failed",
     "sk_learn_estimator is not fitted", "pk_orders_customer violates the constraint", "KeyError: 'token'", "monkey: banana", "hf_hub_download() failed",
+    "pplx-70b-online is not available", "xai-org/grok-1 was not found", "r8_quantized_model is missing", "sk_live_mode is off",
 ])
 def test_ordinary_words_stay_in_an_error(text):
     from faultlab.lab.session import without_secrets
