@@ -76,15 +76,17 @@ ToolContract(name="charge", kind="write", identity_scope="client_key", key_place
              success_states=frozenset({"PAID"}), failure_states=frozenset({"DECLINED"}))
 ```
 
-- Creating a contract is **refused** when a terminal word has no declared meaning, when a word is declared as both, or when a
-  success or failure word is missing from `terminal_states`. The rest of the words are never assumed to be failures.
+- Creating a contract is **refused** when a terminal word has no declared meaning, when a word is declared as both success and
+  failure, when a word is in both `pending_states` and `terminal_states`, or when a success or failure word is missing from
+  `terminal_states`. The rest of the words are never assumed to be failures.
 - Words are matched exactly, including upper and lower case. A word the contract does not list settles nothing: after a
   dispatch the outcome stays `UNKNOWN`, and from a status read it is only recorded.
 - The two new fields appear in a contract's JSON only when they differ from the standard words, so task fingerprints and
   stored contracts made before them are unchanged.
 - **Old files.** A version before this one recorded every word except `SUCCEEDED` as `FAILED`. Such an operation stays readable
   with the outcome that was recorded then, which may be wrong: check `deliveries()` and `observations()` for the word itself.
-  The word settles nothing any more, and the contract of that operation cannot be replaced by one that declares it.
+  The word settles nothing any more, and the contract of that operation cannot be replaced by one that declares it. A stored
+  word that was both pending and terminal now counts as pending.
 
 ## Key lifetimes
 

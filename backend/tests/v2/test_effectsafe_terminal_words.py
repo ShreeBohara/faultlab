@@ -4,7 +4,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from effectsafe import CONFLICT, FAILED, SUCCEEDED, UNKNOWN, Evidence, Intent, Journal, OperationState, ToolContract, reconcile
+from effectsafe import CONFLICT, FAILED, PENDING, SUCCEEDED, UNKNOWN, Evidence, Intent, Journal, OperationState, ToolContract, reconcile
 from faultlab.packs import load_pack
 from faultlab.packs.base import contract_json
 
@@ -50,6 +50,19 @@ def test_two_success_words_agree_with_each_other():
 def test_a_contract_whose_words_do_not_add_up_is_refused_when_it_is_created(words, complaint):
     with pytest.raises(ValidationError, match=complaint):
         ToolContract(**BASE, **words)
+
+
+@pytest.mark.parametrize("words, complaint", [
+    (dict(pending_states=frozenset({"PENDING", "SUCCEEDED"})), "SUCCEEDED"), (dict(pending_states=frozenset({"FAILED"})), "FAILED"),
+    (dict(terminal_states=frozenset({"PENDING", "FAILED"}), success_states=frozenset({"PENDING"})), "PENDING")])
+def test_a_word_that_is_both_pending_and_terminal_is_refused(words, complaint):
+    with pytest.raises(ValidationError, match=f"both pending and terminal: {complaint}"):
+        ToolContract(**BASE, **words)
+
+
+def test_reconcile_never_settles_an_operation_on_a_word_that_is_also_pending():
+    state = reconcile(OperationState(attempts=1), Evidence(transport="ok", status="SUCCEEDED"), pending_states=frozenset({"SUCCEEDED"}))
+    assert state.outcome == PENDING
 
 
 def test_the_standard_words_need_no_declaration():

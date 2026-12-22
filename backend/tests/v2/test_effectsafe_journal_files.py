@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from effectsafe import FAILED, SUCCEEDED, UNKNOWN, Evidence, Intent, Journal, JournalError, ToolContract, UnsafeResend
+from effectsafe import FAILED, PENDING, SUCCEEDED, UNKNOWN, Evidence, Intent, Journal, JournalError, ToolContract, UnsafeResend
 
 OLD_FILE = Path(__file__).with_name("effectsafe_journal_0689c4c.sql")
 CHARGE = ToolContract(name="charge", kind="write", identity_scope="client_key", key_placement="header", mismatch_behavior="replay")
@@ -94,3 +94,11 @@ def test_an_old_operation_whose_key_had_no_declared_place_opens_and_continues_bu
         sent = journal.dispatch_with_key("lost")
         assert sent.key == journal.operation("lost")["key"] and sent.key_placement is None
         assert journal.deliver(sent.attempt_id, Evidence(transport="ok", status="SUCCEEDED")).outcome == SUCCEEDED
+
+
+def test_an_old_operation_with_a_word_that_was_both_pending_and_terminal_opens_and_stays_pending_on_it(old_file):
+    edit(old_file, "lost", "contract", lambda contract: contract.update(pending_states=["PENDING", "SUCCEEDED"]))
+    with Journal(old_file, namespace="run") as journal:
+        assert len(journal.operations()) == 3
+        assert journal.observe("lost", Evidence(transport="ok", status="SUCCEEDED")).outcome == PENDING
+        assert journal.observe("lost", Evidence(transport="ok", status="FAILED")).outcome == FAILED

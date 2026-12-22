@@ -66,7 +66,7 @@ def reconcile(state: OperationState, evidence: Evidence, *, terminal_states: fro
     """Fold one attempt's evidence into the operation's outcome; monotonic on the lattice.
 
     A terminal word settles the operation only as what it was declared to mean (``success_states``, ``failure_states``);
-    one without a meaning is an unknown word, never a guess.
+    one without a meaning is an unknown word, never a guess, and one that is also a pending word settles nothing.
     """
     if state.outcome == CONFLICT:
         state.note(f"ignored:{evidence.transport}:{evidence.status}")
@@ -78,7 +78,7 @@ def reconcile(state: OperationState, evidence: Evidence, *, terminal_states: fro
             state.outcome = UNKNOWN
         state.note(f"{evidence.transport}:{evidence.error_code or ''}")
         return state
-    if evidence.status in terminal_states and evidence.status in success_states | failure_states:
+    if evidence.status in terminal_states - pending_states and evidence.status in success_states | failure_states:
         terminal = SUCCEEDED if evidence.status in success_states else FAILED
         if state.outcome in (SUCCEEDED, FAILED) and state.outcome != terminal:
             state.outcome = CONFLICT

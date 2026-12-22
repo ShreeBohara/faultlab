@@ -31,7 +31,8 @@ class ToolContract(BaseModel):
     pending_states: frozenset[str] = frozenset({"PENDING"})
     terminal_states: frozenset[str] = frozenset({"SUCCEEDED", "FAILED"})
     # What the terminal words mean. SUCCEEDED and FAILED mean what they say; a provider's own words (PAID, DECLINED) must be
-    # declared here, each in exactly one of the two, or the contract is refused. Matched exactly, case included.
+    # declared here, each in exactly one of the two, or the contract is refused; so is a word that is also in pending_states.
+    # Matched exactly, case included.
     success_states: frozenset[str] = frozenset({"SUCCEEDED"})
     failure_states: frozenset[str] = frozenset({"FAILED"})
     errors_proving_no_effect: frozenset[str] = frozenset()   # e.g. a 400 validation before admission
@@ -61,6 +62,8 @@ class ToolContract(BaseModel):
         if info.context == STORED:
             return self                 # an operation recorded before meanings were declared must stay readable
         problems = []
+        if self.pending_states & self.terminal_states:
+            problems.append(f"both pending and terminal: {_words(self.pending_states & self.terminal_states)}")
         if self.success_states & self.failure_states:
             problems.append(f"declared as both success and failure: {_words(self.success_states & self.failure_states)}")
         if self.undeclared_terminal_states:
