@@ -12,9 +12,11 @@ transient refusal that proves no effect (the September broker's rule for a hold)
 
 from __future__ import annotations
 
+from itertools import chain
 import json
 import os
 import re
+import reprlib
 from typing import Any, Literal
 from urllib.parse import unquote
 
@@ -29,6 +31,9 @@ RETRYABLE_STATUSES = frozenset({429, 502, 503, 504})
 INVALID_RESPONSE = "INVALID_SERVICE_RESPONSE"
 RETRYABLE_CODES = frozenset({"TRANSIENT_UNAVAILABLE", "TRANSIENT_ERROR", "TEMPORARY_UNAVAILABLE", "SERVICE_UNAVAILABLE"})
 MAX_REPORT_CHARS = 65536        # a report beyond this is not kept whole: the envelope holds it several times
+MAX_REPORT_DEPTH = 50           # nor one nested deeper than this, which the envelope could not hold at all
+_SKETCH = reprlib.Repr()        # describes any object in a few lines, however large it is
+_SKETCH.maxstring = _SKETCH.maxother = 1000
 
 
 class CapExhausted(FaultLabError):
@@ -265,7 +270,7 @@ class TrialSession:
     def refuse_call(self, tool: Any, inputs: Any, error_code: str, message: str) -> None:
         """Record a call the lab refused before it became a request: no HTTP attempt, no journal entry, no observation."""
         self._require_open()
-        self._event("call_refused", {"tool": plain_text(tool, 120), "inputs": _clipped(inputs), "error_code": error_code,
+        self._event("call_refused", {"tool": sketch(tool, 120), "inputs": _clipped(inputs), "error_code": error_code,
                                      "message": plain_text(message, 600)})
 
     def agent_failed(self, error: AgentError) -> None:
@@ -396,11 +401,12 @@ class TrialSession:
         """Record a recovery-rule step an integration ran (effectsafe rules) as agent-visible evidence."""
         self._event("rule_step", {"hook": hook, **payload})
 
-    def submit(self, report: Any) -> None:
+    def submit(self, report: Any, problem: str | None = None) -> None:
         """Record the agent's final report exactly as handed over; validity is the referee's question.
 
         A report that breaks the pack's report shape is the agent's mistake, recorded with the reason. One that is not
-        JSON at all is recorded as a description of it, and None as no report.
+        JSON at all, or too deep or too long, is recorded as a description of it, and None as no report. ``problem`` is given
+        by an adapter that has read the report with ``recordable`` itself and hands over the description.
         """
         self._require_open()
         if self.report_submitted:
@@ -408,7 +414,8 @@ class TrialSession:
         if report is None:
             self._event("no_report", {"problem": "the agent ended without a report"})
             return
-        report, problem = _recordable(report)
+        report, found = recordable(report)
+        problem = problem or found
         if problem is None:
             problem = _shape_problem(self.pack.report_model, report)
         self.report, self.report_submitted = report, True
@@ -471,27 +478,61 @@ def without_secrets(text: Any) -> str:
 def _clipped(value: Any, limit: int = 2000) -> JsonValue:
     """A value for the record: itself when it is small JSON, otherwise a clipped description."""
     try:
+        _check_extent(value)
         text = canonical_json(value)
         text.encode("utf-8")
         if len(text) <= limit:
             return json.loads(text)
     except (TypeError, ValueError, RecursionError):
         pass
-    return plain_text(value, limit)
+    return sketch(value, limit)
 
 
-def _recordable(report: Any) -> tuple[Any, str | None]:
+def sketch(value: Any, limit: int) -> str:
+    """A short description of any object, however large, deep or odd it is."""
+    try:
+        return plain_text(value if isinstance(value, str) else _SKETCH.repr(value), limit)
+    except Exception:
+        return f"<a {type(value).__name__} that cannot be shown>"
+
+
+class _TooMuch(ValueError):
+    """A report that is deeper or longer than the record can hold."""
+
+
+def _check_extent(value: Any) -> None:
+    """Refuse a report that is too deep or too long before it is written out: writing it could take for ever and never let go."""
+    left, waiting = MAX_REPORT_CHARS, [iter((value,))]
+    while waiting:
+        for item in waiting[-1]:
+            left -= len(item) if isinstance(item, str) else 1
+            if left < 0:
+                raise _TooMuch(f"the report is more than {MAX_REPORT_CHARS} characters long")
+            if isinstance(item, (dict, list, tuple)):
+                if len(waiting) > MAX_REPORT_DEPTH:
+                    raise _TooMuch(f"the report is more than {MAX_REPORT_DEPTH} levels deep")
+                waiting.append(chain.from_iterable(item.items()) if isinstance(item, dict) else iter(item))
+                break
+        else:
+            waiting.pop()
+
+
+def recordable(report: Any) -> tuple[Any, str | None]:
     """The report as plain JSON, or a description of it and why it is not one."""
     try:
         if hasattr(report, "model_dump"):
             report = report.model_dump(mode="json")
+        _check_extent(report)
         text = canonical_json(report)
         text.encode("utf-8")
+        if len(text) > MAX_REPORT_CHARS:
+            raise _TooMuch(f"the report is more than {MAX_REPORT_CHARS} characters long")
+        report = json.loads(text)
+        _check_extent(report)                          # again, now that the models inside it are written out
     except Exception as error:
-        return plain_text(report, 2000), f"the report is not JSON: {plain_text(error, 300)}"
-    if len(text) > MAX_REPORT_CHARS:
-        return plain_text(text, 2000), f"the report is {len(text)} characters long; at most {MAX_REPORT_CHARS} are read"
-    return json.loads(text), None
+        problem = str(error) if isinstance(error, _TooMuch) else f"the report is not JSON: {plain_text(error, 300)}"
+        return sketch(report, 2000), problem
+    return report, None
 
 
 def _shape_problem(model: type[StrictModel], report: Any) -> str | None:
@@ -508,4 +549,5 @@ def _shape_problem(model: type[StrictModel], report: Any) -> str | None:
         return plain_text(error, 1000)
 
 
-__all__ = ["AgentError", "CapExhausted", "Observation", "ProtocolError", "RETRYABLE_CODES", "RETRYABLE_STATUSES", "TrialSession", "Usage"]
+__all__ = ["AgentError", "CapExhausted", "Observation", "ProtocolError", "RETRYABLE_CODES", "RETRYABLE_STATUSES", "TrialSession", "Usage",
+           "plain_text", "recordable", "sketch"]

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from faultlab.core import content_hash
-from faultlab.lab.session import plain_text
+from faultlab.lab.session import plain_text, sketch
 from faultlab.packs.bookings.pack import ACTOR_BRIEF, PACK_ID as BOOKINGS, agent_request as bookings_request
 from faultlab.packs.orders.pack import PACK_ID as ORDERS
 
@@ -101,10 +101,7 @@ def _is_text(value: str) -> bool:
 
 
 def shown(value: Any) -> str:
-    try:
-        return plain_text(repr(value), 80)
-    except Exception:
-        return f"a {type(value).__name__}"
+    return plain_text(repr(value), 80) if isinstance(value, str) else sketch(value, 80)
 
 
 def _choice(question: str, values: dict[str, str]) -> dict:

@@ -112,7 +112,7 @@ class Bridge:
     def __init__(self, session: TrialSession, brief: TaskBrief, limits: dict):
         self.session, self.brief, self.limits = session, brief, limits
         self.loop, self.lab_thread, self.process = asyncio.get_running_loop(), threading.get_ident(), os.getpid()
-        self.ended: asyncio.Future = self.loop.create_future()     # the agent's report, or why the trial stops here
+        self.ended: asyncio.Future = self.loop.create_future()     # (report, problem) from recordable, or why the trial stops here
         self.over: str | None = None                               # why no further call is taken
         self.made = self.refused = 0
         self.left_over_seen = False
@@ -256,13 +256,13 @@ class Bridge:
         if self.over is None:
             self.over = why
 
-    def finish(self, report: Any, error: AgentError | None) -> None:
+    def finish(self, handed_over: tuple[Any, str | None] | None, error: AgentError | None) -> None:
         """From the agent's thread: it returned or raised. A call another thread makes from here on is refused."""
         self.close("The agent has already finished")
 
         def settle():
             if not self.ended.done():
-                self.ended.set_exception(error) if error is not None else self.ended.set_result(report)
+                self.ended.set_exception(error) if error is not None else self.ended.set_result(handed_over)
         try:
             self.loop.call_soon_threadsafe(settle)
         except RuntimeError:                           # the run is long over: nobody waits for this report

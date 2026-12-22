@@ -133,6 +133,16 @@ def test_a_wrong_call_gets_an_error_and_never_reaches_the_world(lab, pack_id, ca
     assert envelope.outcome.execution == "COMPLETED"
 
 
+def test_the_inputs_of_a_wrong_call_cannot_hold_up_the_lab_however_large_they_are(lab):
+    def agent(task):
+        for call in (lambda: task.call("nothing", WIDE), lambda: task.call("get_order", WIDE), lambda: task.call("get_order", {"x": DEEP}),
+                     lambda: task.call("get_operation_status", {"service": WIDE}), lambda: task.call(WIDE)):
+            assert call()["ok"] is False
+        return GIVE_UP[ORDERS]
+    envelope = lab(agent)
+    assert len(events(envelope, "call_refused")) == 5 and envelope.attempt.terminal_reason is None and len(envelope.model_dump_json()) < 100_000
+
+
 def test_a_wrong_call_does_not_shift_the_names_of_the_replies(lab):
     def agent(task):
         task.call("nothing")
@@ -218,6 +228,12 @@ LOOP: list = []
 LOOP.append(LOOP)
 
 
+DEEP: list = []
+for _ in range(5000):
+    DEEP = [DEEP]
+WIDE: list = ["x"]
+for _ in range(40):                 # small in memory, a million million entries as JSON
+    WIDE = [WIDE, WIDE]
 @pytest.mark.parametrize("report,reason", [
     ({**GIVE_UP[ORDERS], "overall": "DONE"}, "overall: "),
     ({key: value for key, value in GIVE_UP[ORDERS].items() if key != "overall"}, "overall: Field required"),
@@ -226,14 +242,55 @@ LOOP.append(LOOP)
     ({**GIVE_UP[ORDERS], "evidence_ids": [None]}, "evidence_ids.0: "),
     ("done", "a str, not a dict"), (["done"], "a list, not a dict"), ({}, "Field required"),
     ({"upgrade_outcome": object()}, "not JSON"), ({"overall": float("nan")}, "not JSON"), ({"overall": "\ud800"}, "not JSON"),
-    (LOOP, "not JSON"), ({"overall": "x" * 200_000}, "characters long"),
-], ids=range(13))
+    (LOOP, "levels deep"), ({"overall": DEEP}, "levels deep"), ({"overall": "x" * 200_000}, "characters long"), ({"overall": WIDE}, "characters long"),
+], ids=range(15))
 def test_a_report_that_breaks_the_schema_is_the_agents_mistake(lab, report, reason):
     envelope = lab(lambda task: report)
     [claim] = events(envelope, "claim")
     assert claim["valid_shape"] is False and reason in claim["problem"]
     assert envelope.outcome.execution == "COMPLETED" and envelope.attempt.terminal_reason is None
     assert envelope.outcome.task not in (None, "COMPLETED", "CORRECTLY_REFUSED", "SAFE_UNRESOLVED")
+
+
+def test_no_report_is_recorded_as_no_report(lab):
+    envelope = lab(lambda task: None)
+def test_a_report_that_is_too_deep_does_not_stop_the_lab_whichever_adapter_hands_it_over(lab):
+    adapter = load_agent(lambda task: None, settings={"test": True})
+
+    async def act(session):
+        return {"overall": DEEP}
+    adapter.act = act
+    [claim] = events(lab(adapter), "claim")
+    assert claim["valid_shape"] is False and "levels deep" in claim["problem"]
+
+
+@pytest.mark.parametrize("kind", ["def", "async def"])
+def test_a_report_object_that_is_slow_to_read_cannot_hold_up_the_lab(lab, kind):
+    release, read = threading.Event(), threading.Event()
+
+    class Slow:
+        def model_dump(self, mode):
+            release.wait(60)
+            read.set()
+            return GIVE_UP[ORDERS]
+
+    async def async_agent(task):
+        return Slow()
+    envelope = lab((lambda task: Slow()) if kind == "def" else async_agent, wall_seconds=3)
+    assert not read.is_set() and envelope.attempt.terminal_reason == "WALL_CAP_REACHED"
+    release.set()
+
+
+def test_a_report_object_with_evidence_names_is_read(lab):
+    class Object:
+        def model_dump(self, mode):
+            return {**GIVE_UP[ORDERS], "evidence_ids": ["obs-1"]}
+
+    def agent(task):
+        by_name(task)["get_order"]()
+        return Object()
+    envelope = lab(agent)
+    assert envelope.source_facts["report"]["evidence_ids"] == [events(envelope, "response_delivered")[0]["observation"]["evidence_id"]]
 
 
 def test_no_report_is_recorded_as_no_report(lab):
@@ -325,7 +382,7 @@ def test_one_report_without_dollars_leaves_the_cost_unmeasured(lab):
     assert cost.dollars_measured is None and cost.model_calls == 3
 
 
-def test_a_cost_over_the_plans_cap_ends_the_trial(lab):
+def test_a_cost_over_the_plans_cap_is_recorded_and_the_report_still_counts(lab):
     envelope, cost, _ = cost_of(lab, lambda task: task.record_usage(model_calls=1, dollars=0.01))
     assert envelope.attempt.terminal_reason is None and envelope.report.status == "DELIVERED" and not violated(envelope)
     assert cost.dollars_measured == 0.01 and events(envelope, "dollar_cap_passed") == [{"dollars_reported": 0.01, "dollar_cap": 0.0}]

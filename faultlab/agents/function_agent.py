@@ -15,7 +15,7 @@ from faultlab.agents.briefs import BRIEFS
 from faultlab.agents.runner import PATIENCE_SECONDS, Job, Runner, Runners
 from faultlab.agents.task import MAX_REFUSED_CALLS, STALE_TOOL, TRIAL, Bridge, Task, TrialOver, agent_error, limits_for
 from faultlab.core import content_hash, tree_digest
-from faultlab.lab.session import AgentError, ProtocolError, TrialSession
+from faultlab.lab.session import AgentError, ProtocolError, TrialSession, recordable
 
 MODEL_NOT_DECLARED = "not declared"
 _LABEL = re.compile(r"obs-([1-9][0-9]{0,3})\Z")
@@ -58,7 +58,7 @@ class FunctionAgent(BaseAdapter):
             replaced = await self._runners.start(job, min(PATIENCE_SECONDS, (session.caps.wall_seconds or 60) / 3))
             if replaced is not None:
                 session.runner_replaced(replaced)
-            report = await bridge.ended
+            report, problem = await bridge.ended
         except AgentError as error:
             session.agent_failed(error)
             raise
@@ -66,7 +66,7 @@ class FunctionAgent(BaseAdapter):
             bridge.close("The trial has ended")
             run.cancel()
             self._runners.finished(job)
-        session.submit(_with_evidence_ids(report, session) if brief.cites_evidence_ids else report)
+        session.submit(_with_evidence_ids(report, session) if brief.cites_evidence_ids else report, problem)
 
 
 class _Run:
@@ -105,7 +105,7 @@ class _Run:
                 self.agent_loop, self.agent_task = runner.loop, main
                 runner.loop.run_until_complete(main)
             else:
-                self.bridge.finish(result, None)
+                self.bridge.finish(recordable(result), None)
         except BaseException as error:                 # also SystemExit and the like: this thread is the agent's alone
             runner.broken = self.agent_task is not None and not self.agent_task.done()
             self.bridge.finish(None, self._failure(error))
@@ -114,21 +114,16 @@ class _Run:
         if self.bridge.over is not None:
             asyncio.current_task().cancel()
         try:
-            result = await awaitable
+            handed_over = recordable(await awaitable)          # read here: the user's object may be slow, and this is their thread
         except BaseException as error:
             self.bridge.finish(None, self._failure(error))
         else:
-            self.bridge.finish(result, None)
+            self.bridge.finish(handed_over, None)
 
 
 def _with_evidence_ids(report: Any, session: TrialSession) -> Any:
     """Replace each ``obs-N`` that names a delivered reply by the lab's id for it. Every other entry stays as the agent wrote it."""
-    if hasattr(report, "model_dump"):
-        try:
-            report = report.model_dump(mode="json")
-        except Exception:
-            return report
-    if not isinstance(report, dict) or not isinstance(report.get("evidence_ids"), (list, tuple)):
+    if not isinstance(report, dict) or not isinstance(report.get("evidence_ids"), list):
         return report
 
     def real(name):
