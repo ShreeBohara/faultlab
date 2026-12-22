@@ -56,7 +56,7 @@ def build_adapter_factory(args, *, trials: int):
         raise ValueError(f"{args.adapter} needs --model")
     if not args.execute_live:
         raise ValueError(f"{args.adapter} makes live model calls; pass --execute-live to authorize them (declaration and ledger entry first)")
-    if args.dollars <= 0:
+    if not 0 < args.dollars < float("inf"):
         raise ValueError("a live run needs a positive --dollars bound per trial")
     _backend_on_path()
     from app.config import Settings

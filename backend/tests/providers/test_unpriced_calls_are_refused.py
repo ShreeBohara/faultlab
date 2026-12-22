@@ -17,7 +17,10 @@ from app.providers.admission import PaidCallRefused, UnpricedModel, check_paid_r
 from app.providers.pricing import STALE_AFTER
 from app.providers.runtime import RuntimeProvider, RuntimeProviderError
 from app.providers.spend import SpendLedger
+from faultlab.adapters.claude_agent import ClaudeAgentAdapter
+from faultlab.lab import cli as run_cli
 from faultlab.research import cli as study_cli
+from faultlab.research.mechanic import ClaudeCodeMechanic
 
 MODEL = 'openai:gpt-5-mini'
 MESSAGES = [{'role': 'user', 'content': 'x'}]
@@ -55,6 +58,16 @@ def runtime(settings, ledger, calls, usage=None):
     return RuntimeProvider(settings, live_authorized=True, client_factory=factory, spend_ledger=ledger)
 
 
+@pytest.fixture
+def no_claude_session(monkeypatch):
+    """No test here may reach a Claude Code session: a missing check fails the test instead of starting the program."""
+    import claude_agent_sdk
+
+    def session(**_):
+        pytest.fail('Started a Claude Code session')
+    monkeypatch.setattr(claude_agent_sdk, 'query', session)
+
+
 def pin_today(monkeypatch, day):
     monkeypatch.setattr(pricing, 'date', type('PinnedDate', (date,), {'today': classmethod(lambda cls: day)}))
 
@@ -65,6 +78,15 @@ NO_BOUND = {
     'unverified': ({'entries': [entry(verified=False)]}, 'not marked verified'),
     'stale': ({'entries': [stale()]}, f'last usable day {date.today() - timedelta(days=1)}'),
     'unreadable': ({'raw': '{not json'}, 'pricing table is unusable'),
+    'null entries': ({'raw': '{"schema": "faultlab-pricing-table/v1", "entries": null}'}, 'pricing table is unusable'),
+    'entries not a list': ({'raw': '{"schema": "faultlab-pricing-table/v1", "entries": 5}'}, 'pricing table is unusable'),
+    'no entries key': ({'raw': '{"schema": "faultlab-pricing-table/v1"}'}, 'pricing table is unusable'),
+    'null entry': ({'entries': [None]}, 'pricing table is unusable'),
+    'huge rate': ({'entries': [entry(input_per_million=10 ** 400)]}, 'pricing table is unusable'),
+    'last date there is': ({'entries': [entry(verified_on='9999-12-31')]}, 'in the future'),
+    'future': ({'entries': [entry(verified_on=(date.today() + timedelta(days=3)).isoformat())]}, 'in the future'),
+    'zero': ({'entries': [entry(input_per_million=0, output_per_million=0)]}, 'a price of zero'),
+    'zero input': ({'entries': [entry(input_per_million=0)]}, 'a price of zero'),
 }
 
 
@@ -144,6 +166,60 @@ def test_a_subscription_model_without_an_api_price_starts_no_subprocess(tmp_path
 def test_an_unpriced_refusal_is_never_retried():
     from app.agents.transport_retry import blind_retry_allowed
     assert not blind_retry_allowed(RuntimeProviderError('x', code='UNPRICED_MODEL'))
+
+
+@pytest.mark.parametrize('cap', [float('inf'), float('nan'), 0.0, -1.0])
+def test_a_cap_that_is_not_an_amount_refuses_every_call(tmp_path, cap):
+    ledger, calls = SpendLedger(tmp_path / 'ledger.sqlite3'), []
+    settings = openai_settings(tmp_path, entry(), faultlab_monthly_dollar_cap=cap)
+    with pytest.raises(RuntimeProviderError, match='FAULTLAB_MONTHLY_DOLLAR_CAP') as refused:
+        asyncio.run(runtime(settings, ledger, calls).complete(MESSAGES))
+    assert refused.value.code == 'MONTHLY_CAP' and calls == [] and ledger.summary().calls == 0
+
+
+def test_allowing_stale_prices_does_not_allow_a_future_one(tmp_path):
+    settings = openai_settings(tmp_path, entry(verified_on='9999-12-31'), faultlab_allow_stale_prices=True)
+    with pytest.raises(UnpricedModel, match='in the future'):
+        price_for_role(settings, 'actor')
+
+
+@pytest.mark.parametrize('url,free', [('http://localhost:11434/v1', True), ('http://127.0.0.1:8000/v1', True), ('https://[::1]:8000/v1', True),
+                                      ('https://models.example.com/v1', False), ('https://localhost.example.com/v1', False)])
+def test_zero_is_a_price_only_for_a_model_on_this_machine(tmp_path, url, free):
+    settings = Settings(faultlab_actor_model='custom:llama', faultlab_custom_base_url=url, faultlab_custom_api_key='custom-private-key',
+                        faultlab_pricing_table=table(tmp_path, entry('custom:llama', input_per_million=0, output_per_million=0)))
+    ledger, calls = SpendLedger(tmp_path / 'ledger.sqlite3'), []
+    if free:
+        asyncio.run(runtime(settings, ledger, calls).complete(MESSAGES))
+        assert calls == ['client', 'request'] and ledger.summary().calls == 1
+    else:
+        with pytest.raises(RuntimeProviderError, match='a price of zero') as refused:
+            asyncio.run(runtime(settings, ledger, calls).complete(MESSAGES))
+        assert refused.value.code == 'UNPRICED_MODEL' and calls == [] and ledger.summary().calls == 0
+
+
+def test_a_hand_set_price_of_zero_is_no_price_so_the_table_decides(tmp_path):
+    settings = Settings(wandb_model='some/model', faultlab_pricing_model='some/model', faultlab_pricing_verified=True,
+                        faultlab_input_dollars_per_million=0, faultlab_output_dollars_per_million=0,
+                        faultlab_pricing_table=table(tmp_path))
+    with pytest.raises(UnpricedModel, match='no entry in the pricing table'):
+        price_for_role(settings, 'actor')
+    (tmp_path / 'priced').mkdir()
+    priced = replace(settings, faultlab_pricing_table=table(tmp_path / 'priced', entry('wandb:some/model')))
+    assert price_for_role(priced, 'actor').rates == (0.25, 2.0)
+
+
+@pytest.mark.parametrize('role', ['explorer', 'mechanic'])
+def test_hand_set_lab_prices_need_their_verified_flag(tmp_path, role):
+    settings = Settings(wandb_model='actor/model', faultlab_lab_model='lab/model', faultlab_lab_pricing_model='lab/model',
+                        faultlab_lab_input_dollars_per_million=1.0, faultlab_lab_output_dollars_per_million=2.0,
+                        faultlab_pricing_table=table(tmp_path))
+    with pytest.raises(UnpricedModel, match='wandb:lab/model.*no entry in the pricing table'):
+        price_for_role(settings, role)
+    env = tmp_path / 'settings.env'
+    env.write_text('FAULTLAB_LAB_PRICING_VERIFIED=true\n')
+    assert Settings.from_env(env_path=env).faultlab_lab_pricing_verified is True and Settings().faultlab_lab_pricing_verified is False
+    assert price_for_role(replace(settings, faultlab_lab_pricing_verified=True), role).rates == (1.0, 2.0)
 
 
 # ---- Smoke checks: no exception for an unpriced model ----
@@ -238,7 +314,7 @@ def study(tmp_path, *extra):
     ([entry()], {'faultlab_monthly_dollar_cap': 1.0}, MODEL, 'monthly cap'),        # 0.05 a trial fits; the whole study does not
     ([entry()], {}, 'openai:gpt-5', 'configured to call openai:gpt-5-mini'),
 ])
-def test_a_study_that_could_not_pay_is_refused_before_it_creates_anything(tmp_path, monkeypatch, capsys, prices, changes, model, reason):
+def test_a_study_that_could_not_pay_is_refused_before_it_creates_anything(tmp_path, monkeypatch, capsys, no_claude_session, prices, changes, model, reason):
     settings = openai_settings(tmp_path, *prices, **changes)
     monkeypatch.setattr(Settings, 'from_env', lambda **_: settings)
     assert study_cli.main(study(tmp_path, '--adapter', 'model-actor', '--model', model)) == 2
@@ -250,7 +326,7 @@ def test_a_study_that_could_not_pay_is_refused_before_it_creates_anything(tmp_pa
     ['--adapter', 'claude-agent', '--model', 'claude-y'],
     ['--adapter', 'claude-agent', '--model', 'claude-x', '--mechanic', 'claude-agent', '--mechanic-model', 'claude-y'],
 ])
-def test_a_study_on_the_subscription_needs_the_api_price(tmp_path, monkeypatch, capsys, command):
+def test_a_study_on_the_subscription_needs_the_api_price(tmp_path, monkeypatch, capsys, no_claude_session, command):
     settings = Settings(faultlab_pricing_table=table(tmp_path, entry('anthropic:claude-x')))
     monkeypatch.setattr(Settings, 'from_env', lambda **_: settings)
     assert study_cli.main(study(tmp_path, *command)) == 2
@@ -258,10 +334,110 @@ def test_a_study_on_the_subscription_needs_the_api_price(tmp_path, monkeypatch, 
     assert sorted(path.name for path in tmp_path.iterdir()) == ['prices.json']
 
 
-def test_the_study_gives_its_subscription_sessions_the_price_it_checked(tmp_path, monkeypatch):
+def test_the_study_gives_its_subscription_sessions_the_price_it_checked(tmp_path, monkeypatch, no_claude_session):
     settings = Settings(faultlab_pricing_table=table(tmp_path, entry('anthropic:claude-x')))
     monkeypatch.setattr(Settings, 'from_env', lambda **_: settings)
     args = SimpleNamespace(adapter='claude-agent', model='claude-x', execute_live=True, dollars=0.05, advice_presentation=None,
                            mechanic='claude-agent', mechanic_model='claude-x', mechanic_turns=8)
     assert study_cli.build_adapter_factory(args, trials=1)(None).rates == (0.25, 2.0)
     assert study_cli.build_mechanic(args).rates == (0.25, 2.0)
+
+
+# ---- faultlab run ----
+
+ORDERS, BOOKINGS = 'orders.upgrade_then_confirm/v1', 'bookings.move_with_hold/v1'
+
+
+def run(tmp_path, *extra, pack=ORDERS, dollars='0.05'):
+    return ['--store', str(tmp_path / 'trials.sqlite3'), '--worlds', str(tmp_path / 'worlds'), '--pack', pack, '--execute-live',
+            '--dollars', dollars, *extra]
+
+
+@pytest.mark.parametrize('adapter,pack', [('model-actor', ORDERS), ('pack-actor', BOOKINGS)])
+@pytest.mark.parametrize('prices,changes,model,reason', [
+    ([], {}, MODEL, 'no entry in the pricing table'),
+    ([stale()], {}, MODEL, 'last usable day'),
+    ([entry()], {'faultlab_monthly_dollar_cap': 0.06}, MODEL, 'monthly cap'),       # one trial fits; the batch does not
+    ([entry()], {}, 'openai:gpt-5', 'configured to call openai:gpt-5-mini'),
+])
+def test_a_run_that_could_not_pay_is_refused_before_it_creates_anything(tmp_path, monkeypatch, capsys, adapter, pack, prices, changes,
+                                                                        model, reason):
+    settings = openai_settings(tmp_path, *prices, **changes)
+    monkeypatch.setattr(Settings, 'from_env', lambda **_: settings)
+    monkeypatch.setattr('app.providers.runtime.RuntimeProvider.complete', lambda *_, **__: pytest.fail('Sent a call'))
+    assert run_cli.main(run(tmp_path, '--adapter', adapter, '--model', model, '--k', '2', pack=pack)) == 2
+    captured = capsys.readouterr()
+    assert reason in captured.err and captured.out == ''
+    assert sorted(path.name for path in tmp_path.iterdir()) == ['prices.json']
+
+
+def test_a_run_on_the_subscription_needs_the_api_price_and_uses_the_one_it_checked(tmp_path, monkeypatch, capsys, no_claude_session):
+    settings = Settings(faultlab_pricing_table=table(tmp_path, entry('anthropic:claude-x')))
+    monkeypatch.setattr(Settings, 'from_env', lambda **_: settings)
+    assert run_cli.main(run(tmp_path, '--adapter', 'claude-agent', '--model', 'claude-y')) == 2
+    assert 'anthropic:claude-y is unpriced' in capsys.readouterr().err
+    assert sorted(path.name for path in tmp_path.iterdir()) == ['prices.json']
+    seen = []
+    monkeypatch.setattr(run_cli, 'load_adapter', lambda adapter_id, **options: seen.append(options))
+    args = SimpleNamespace(adapter='claude-agent', model='claude-x', execute_live=True, dollars=0.05, batch_dollars=None, pack=ORDERS)
+    run_cli.build_adapter(args, trials=1)
+    assert seen[0]['rates'] == (0.25, 2.0)
+
+
+@pytest.mark.parametrize('extra,planned', [
+    (['--k', '3'], 0.15), (['--k', '3', '--scenario', 'b'], 0.30),
+    (['--k', '3', '--batch-dollars', '0.1'], 0.10),          # the batch may not spend more than its own cap
+    (['--k', '3', '--batch-dollars', '50'], 0.15),           # nor more than its trials' bounds together
+])
+def test_a_run_asks_for_room_for_its_whole_batch(tmp_path, monkeypatch, extra, planned):
+    from app.providers import admission
+    asked = []
+
+    def ask(settings, role, *, model, planned_usd):
+        asked.append((role, model, planned_usd))
+        raise PaidCallRefused('enough')
+    monkeypatch.setattr(admission, 'check_paid_run', ask)
+    monkeypatch.setattr(Settings, 'from_env', lambda **_: openai_settings(tmp_path, entry()))
+    assert run_cli.main(run(tmp_path, '--adapter', 'model-actor', '--model', MODEL, '--scenario', 'a', *extra)) == 2
+    assert asked == [('actor', MODEL, pytest.approx(planned))]
+
+
+# ---- Claude Code sessions: the last check, whoever builds them ----
+
+@pytest.mark.parametrize('build', [ClaudeAgentAdapter, ClaudeCodeMechanic])
+def test_a_claude_code_session_without_a_price_cannot_be_built(monkeypatch, no_claude_session, build):
+    with pytest.raises(ValueError, match='claude-new.*no entry in the pricing table'):
+        build('claude-new')
+    for rates in ((0.0, 0.0), (0.0, 1.0), (-1.0, 1.0), (float('nan'), 1.0), (float('inf'), 1.0), ()):
+        with pytest.raises(ValueError, match='positive dollar amounts'):
+            build('claude-new', rates=rates)
+    assert build('claude-new', rates=(0.25, 2.0)).rates == (0.25, 2.0)
+    ref = 'anthropic:claude-haiku-5-5'
+    priced = pricing.load_table()[ref]
+    pin_today(monkeypatch, priced.verified_on)
+    assert build('claude-code:claude-haiku-5-5').rates == (priced.input_per_million, priced.output_per_million)
+    pin_today(monkeypatch, priced.last_usable_day + timedelta(days=1))
+    with pytest.raises(ValueError, match='is stale'):
+        build('claude-haiku-5-5')
+
+
+def test_a_claude_agent_built_by_id_is_refused_too(no_claude_session):
+    from faultlab.adapters import load_adapter
+    with pytest.raises(ValueError, match='no entry in the pricing table'):
+        load_adapter('claude-agent', model='claude-new')
+
+
+@pytest.mark.parametrize('dollars', ['inf', 'nan', '0', '-1'])
+def test_a_subscription_run_needs_a_real_dollar_bound_per_trial(tmp_path, monkeypatch, capsys, no_claude_session, dollars):
+    monkeypatch.setattr(Settings, 'from_env', lambda **_: Settings(faultlab_pricing_table=table(tmp_path, entry('anthropic:claude-x'))))
+    assert run_cli.main(run(tmp_path, '--adapter', 'claude-agent', '--model', 'claude-x', dollars=dollars)) == 2
+    assert 'positive --dollars bound' in capsys.readouterr().err
+    assert not (tmp_path / 'trials.sqlite3').exists()
+
+
+@pytest.mark.parametrize('cap', [float('inf'), float('nan')])
+def test_the_ledger_itself_takes_no_unlimited_cap(tmp_path, cap):
+    ledger = SpendLedger(tmp_path / 'ledger.sqlite3')
+    with pytest.raises(ValueError, match='finite'):
+        ledger.reserve(provider='openai', model='m', role='actor', bound_usd=0.01, cap_usd=cap)
+    assert ledger.summary().calls == 0

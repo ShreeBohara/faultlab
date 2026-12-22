@@ -3,7 +3,7 @@
 The lab never admits a paid call it cannot bound in dollars. Rates come from two places, in
 this order: the explicit ``FAULTLAB_*_DOLLARS_PER_MILLION`` settings that older campaigns
 used, then this table. A table entry counts only if the operator marked it ``verified`` and
-its ``verified_on`` date is within the staleness window (90 days unless
+its ``verified_on`` date is not in the future and is within the staleness window (90 days unless
 ``FAULTLAB_ALLOW_STALE_PRICES`` is set). Figures copied from aggregators ship unverified.
 
 Importing this module performs no I/O; the table is read when first asked for.
@@ -38,7 +38,7 @@ class PriceEntry:
         return self.verified_on + STALE_AFTER
 
     def usable(self, *, today: date, allow_stale: bool) -> bool:
-        if not self.verified:
+        if not self.verified or self.verified_on > today:
             return False
         if allow_stale:
             return True
@@ -53,7 +53,7 @@ def _entry(raw: dict) -> PriceEntry:
         verified = raw.get("verified", False)
         verified_on = date.fromisoformat(raw["verified_on"])
         source = str(raw.get("source", ""))
-    except (KeyError, TypeError, ValueError) as error:
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
         raise PricingTableError(f"Invalid pricing entry: {error}") from None
     if not isinstance(ref, str) or ":" not in ref or type(verified) is not bool:
         raise PricingTableError(f"Invalid pricing entry for {ref!r}")
@@ -86,8 +86,10 @@ def _load_table_version(table_path_text: str, stamp: int) -> dict[str, PriceEntr
         raise PricingTableError(f"Cannot read pricing table {table_path.name}: {error}") from None
     if not isinstance(document, dict) or document.get("schema") != "faultlab-pricing-table/v1":
         raise PricingTableError("Pricing table schema must be faultlab-pricing-table/v1")
+    if not isinstance(document.get("entries"), list):
+        raise PricingTableError("Pricing table entries must be a list")
     entries = {}
-    for raw in document.get("entries", []):
+    for raw in document["entries"]:
         entry = _entry(raw)
         if entry.ref in entries:
             raise PricingTableError(f"Duplicate pricing entry for {entry.ref}")
@@ -113,7 +115,10 @@ def describe(ref: str, *, path: Path | None = None, today: date | None = None, a
         return {"ref": ref, "status": "unpriced", "reason": "no entry in the pricing table"}
     if not entry.verified:
         return {"ref": ref, "status": "unverified", "reason": "entry is not marked verified", "source": entry.source}
-    if not entry.usable(today=today or date.today(), allow_stale=allow_stale):
+    today = today or date.today()
+    if entry.verified_on > today:
+        return {"ref": ref, "status": "misdated", "reason": f"verified_on {entry.verified_on} is in the future", "source": entry.source}
+    if not entry.usable(today=today, allow_stale=allow_stale):
         return {"ref": ref, "status": "stale", "reason": f"verified_on {entry.verified_on} is older than {STALE_AFTER.days} days "
                 f"(last usable day {entry.last_usable_day})",
                 "source": entry.source}

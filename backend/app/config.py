@@ -59,6 +59,7 @@ class Settings:
     faultlab_lab_input_dollars_per_million: float = -1.0
     faultlab_lab_output_dollars_per_million: float = -1.0
     faultlab_lab_pricing_model: str = ''
+    faultlab_lab_pricing_verified: bool = False
     faultlab_reasoning_input_dollars_per_million: float = -1.0
     faultlab_reasoning_output_dollars_per_million: float = -1.0
     faultlab_reasoning_pricing_model: str = ''
@@ -264,15 +265,18 @@ class Settings:
         """Use one verified model/rate selection for admission and frozen records.
 
         Explicit FAULTLAB_*_DOLLARS_PER_MILLION settings win; otherwise the dated pricing
-        table supplies verified, fresh rates for the role's provider:model reference.
+        table supplies verified, fresh rates for the role's provider:model reference. A rate of
+        zero is no price, because its calls would pass a full month's cap; only a model on this
+        machine may be free.
         """
         from app.providers.pricing import PricingTableError, table_rates
         try:
             explicit = self._explicit_rates_for_role(role)
             if explicit is not None:
                 return explicit
-            return table_rates(self.pricing_ref_for_role(role), path=self.pricing_table_path,
-                               allow_stale=self.faultlab_allow_stale_prices)
+            rates = table_rates(self.pricing_ref_for_role(role), path=self.pricing_table_path,
+                                allow_stale=self.faultlab_allow_stale_prices)
+            return rates if rates is not None and self._is_a_price(role, rates) else None
         except (PricingTableError, ValueError):
             # UnknownProviderError and ConfigurationError are ValueErrors: an unpriceable role has no bound.
             return None
@@ -291,22 +295,31 @@ class Settings:
         ref = self.model_ref_for_role(role)
         return f'anthropic:{ref.model_id}' if ref.provider == 'claude-code' else ref.ref
 
-    def _explicit_rates_for_role(self, role: str) -> tuple[float, float] | None:
-        """The FAULTLAB_*_DOLLARS_PER_MILLION selections of earlier campaigns, matched by canonical name."""
+    def _is_a_price(self, role: str, rates: tuple[float, float]) -> bool:
         import math
+        from app.providers.catalog import runs_on_this_machine
+        if not all(math.isfinite(rate) and rate >= 0 for rate in rates):
+            return False
+        return all(rate > 0 for rate in rates) or runs_on_this_machine(self.model_ref_for_role(role), self)
+
+    def _explicit_rates_for_role(self, role: str) -> tuple[float, float] | None:
+        """The FAULTLAB_*_DOLLARS_PER_MILLION selections of earlier campaigns, matched by canonical name.
+
+        They carry no date: whoever sets a group's verified flag vouches for its rates.
+        """
         model=self.model_for_role(role)
         canonical=self._canonical_model_name
         actor_rates=(self.faultlab_input_dollars_per_million,self.faultlab_output_dollars_per_million)
         if model==canonical(self.wandb_model):
             return actor_rates if (self.faultlab_pricing_verified and canonical(self.faultlab_pricing_model)==model
-                and all(math.isfinite(v) and v>=0 for v in actor_rates)) else None
+                and self._is_a_price(role,actor_rates)) else None
         reasoning_rates=(self.faultlab_reasoning_input_dollars_per_million,self.faultlab_reasoning_output_dollars_per_million)
         lab_rates=(self.faultlab_lab_input_dollars_per_million,self.faultlab_lab_output_dollars_per_million)
         if (self.faultlab_reasoning_pricing_verified and canonical(self.faultlab_reasoning_pricing_model)==model
-                and all(math.isfinite(v) and v>=0 for v in reasoning_rates)):
+                and self._is_a_price(role,reasoning_rates)):
             return reasoning_rates
-        if (canonical(self.faultlab_lab_model)==model and canonical(self.faultlab_lab_pricing_model)==model
-                and all(math.isfinite(v) and v>=0 for v in lab_rates)):
+        if (self.faultlab_lab_pricing_verified and canonical(self.faultlab_lab_model)==model
+                and canonical(self.faultlab_lab_pricing_model)==model and self._is_a_price(role,lab_rates)):
             return lab_rates
         return None
 

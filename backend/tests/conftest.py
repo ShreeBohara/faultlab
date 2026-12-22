@@ -4,10 +4,13 @@ Tests also never read the project's real .env (it holds provider credentials): a
 hook refuses to open it in the test process, so a test that builds settings from the
 environment must pass explicit settings or a temporary env_path. The simulator module,
 which builds its server app when imported, is imported once below with scratch settings.
+
+Tests never start the real Claude Code program either: it would run on the owner's subscription.
 """
 import ipaddress
 import os
 from pathlib import Path
+import shutil
 import socket
 import sys
 import pytest
@@ -29,6 +32,34 @@ def _refuse_real_env(event, args):
 
 
 sys.addaudithook(_refuse_real_env)
+
+_TEST_FOLDERS = []      # pytest's temporary folder of this run, once known; a fake ``claude`` may live only there
+
+
+def _refuse_real_claude(event, args):
+    """Audit hook: refuse, before a process exists, to start a program named ``claude`` from outside the tests' own folder.
+
+    The name is checked before and after links are followed, so neither a link to the real program nor a link from
+    it passes. Every asyncio, anyio (the Claude Agent SDK) and subprocess start raises ``subprocess.Popen`` here.
+    """
+    if event != 'subprocess.Popen':
+        return
+    executable, argv, _, env = args
+    first = argv if isinstance(argv, (str, bytes, os.PathLike)) else next(iter(argv or ()), None)
+    for program in (executable, first):
+        if not isinstance(program, (str, bytes, os.PathLike)):
+            continue
+        named = os.fsdecode(os.fspath(program))
+        found = shutil.which(named, path=(os.environ if env is None else env).get('PATH')) or named
+        real = os.path.realpath(found)
+        if not any(os.path.basename(path).lower() in ('claude', 'claude.exe') for path in (named, found, real)):
+            continue
+        if not any(Path(real).is_relative_to(folder) for folder in _TEST_FOLDERS):
+            raise PermissionError('Offline tests must not start the real Claude Code program: pass a fake query=, '
+                                  'or a fake script in tmp_path.')
+
+
+sys.addaudithook(_refuse_real_claude)
 
 # Weave reads this once, at its first import, and otherwise registers an atexit
 # Sentry upload that runs after these per-test socket guards are gone. Pin it before
@@ -100,6 +131,12 @@ def _local(host):
     if host == 'localhost': return True
     try: return ipaddress.ip_address(host).is_loopback
     except (ValueError, TypeError): return False
+
+
+@pytest.fixture(scope='session', autouse=True)
+def fake_claude_folder(tmp_path_factory):
+    """Tell the Claude audit hook which folder belongs to this test run."""
+    _TEST_FOLDERS.append(os.path.realpath(tmp_path_factory.getbasetemp()))
 
 
 @pytest.fixture(autouse=True)

@@ -2,8 +2,8 @@
 
 Two callers share these rules. ``RuntimeProvider`` prices every call with ``price_for_role`` and refuses
 one it cannot bound, before a client or subprocess exists. A command that is about to start many calls
-(``faultlab study ...``) asks ``check_paid_run`` first, so a run that could only fail call by call is
-refused before it creates anything.
+(``faultlab run``, ``faultlab study ...``) asks ``check_paid_run`` first, so a run that could only fail
+call by call is refused before it creates anything.
 
 Nothing here sends a request, and a refusal writes nothing. Importing this module performs no I/O.
 """
@@ -59,8 +59,18 @@ def _why_unpriced(settings: Settings, role: str) -> str:
         return f"configure {error}"
     except ValueError as error:                    # an unknown default provider
         return str(error)
+    if found["status"] == "priced" and 0 in (found["input_per_million"], found["output_per_million"]):
+        return f"{ref} has a price of zero, which only a custom model on this machine may have"
     # "priced" here means the table changed between the two reads: still refused, the next call will see it.
     return f"{ref} is {found['status']}, {found.get('reason', 'the pricing table changed during the check')}"
+
+
+def monthly_cap(settings: Settings) -> float:
+    """The month's ceiling in dollars; an infinite, missing or non-positive one is refused, never read as "no cap"."""
+    cap = settings.faultlab_monthly_dollar_cap
+    if not (math.isfinite(cap) and cap > 0):
+        raise PaidCallRefused("Refused: FAULTLAB_MONTHLY_DOLLAR_CAP must be a positive dollar amount. Nothing was started.")
+    return cap
 
 
 def check_paid_run(settings: Settings, role: str = "actor", *, model: str | None = None,
@@ -78,9 +88,7 @@ def check_paid_run(settings: Settings, role: str = "actor", *, model: str | None
                               f"{configured or '(none)'} (FAULTLAB_{role.upper()}_MODEL). Nothing was started.")
     settings.require_provider(role)
     price = price_for_role(settings, role)
-    cap = settings.faultlab_monthly_dollar_cap
-    if not (math.isfinite(cap) and cap > 0):
-        raise PaidCallRefused("Refused: FAULTLAB_MONTHLY_DOLLAR_CAP must be a positive dollar amount. Nothing was started.")
+    cap = monthly_cap(settings)
     if planned_usd is not None and not (math.isfinite(planned_usd) and planned_usd >= 0):
         raise PaidCallRefused("Refused: the run's planned dollars must be a finite amount of at least 0. Nothing was started.")
     subscription = settings.model_ref_for_role(role).provider == "claude-code"

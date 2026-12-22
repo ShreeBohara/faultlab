@@ -47,25 +47,35 @@ command or a smoke check. Rates come from, in this order:
 1. the explicit `FAULTLAB_*_DOLLARS_PER_MILLION` settings earlier campaigns used (matched by model name);
 2. the dated pricing table `backend/app/providers/pricing.json` (or `FAULTLAB_PRICING_TABLE`).
 
-A table entry counts only when `verified` is `true` **and** `verified_on` is within 90 days
+The hand-set prices come in three groups (Actor, `REASONING` and `LAB`), and each counts only when its own
+flag is `true`: `FAULTLAB_PRICING_VERIFIED`, `FAULTLAB_REASONING_PRICING_VERIFIED`, `FAULTLAB_LAB_PRICING_VERIFIED`
+(new on 2026-12-21; until then `LAB` prices counted without one). Hand-set prices carry no date, so they never
+go stale: whoever sets the flag vouches for them, today and on every later day.
+
+A table entry counts only when `verified` is `true` **and** `verified_on` is a past or present day within 90 days
 (`FAULTLAB_ALLOW_STALE_PRICES=true` lifts the second rule; it is the only exception, and it still needs a
 verified entry, so the call is still reserved and capped). Figures copied from aggregators ship
 as `verified: false` on purpose. To price a model: open the provider's official pricing page, check
 the two rates, set `verified` to `true` and write the date. `require_live()` names an unpriced role
 as `PRICING:<provider:model>`.
 
-A model with no usable price (no entry, not verified, too old, or an unreadable table) is **refused**:
+A price of zero is no price: its calls would pass even when the month is full. The one exception is a `custom:`
+model whose `FAULTLAB_CUSTOM_BASE_URL` is on this machine (localhost, 127.0.0.1, ::1). A free local model
+therefore still needs an entry, with verified rates of 0; a local gateway that forwards to a paid service needs
+that service's real rates.
+
+A model with no usable price (no entry, not verified, too old, dated in the future, zero, or an unreadable table)
+is **refused**:
 `RuntimeProvider` raises `RuntimeProviderError` with code `UNPRICED_MODEL` and a message that names the model
 and the reason, with the last usable day of a stale price. No client or subprocess starts, nothing is written
 to the ledger, and the refusal is never retried. The Claude Code channel is refused the same way when the
-`anthropic:` entry that shadow-prices it is unusable. A free local model needs an entry too: give it a
-verified rate of 0.
+`anthropic:` entry that shadow-prices it is unusable.
 
 Two caps apply to every call:
 
 * `FAULTLAB_DOLLAR_CAP` (at most 500): the campaign's own ceiling, as before.
 * `FAULTLAB_MONTHLY_DOLLAR_CAP`: a machine-wide ceiling for the calendar month, across every campaign,
-  study and smoke check. Before a call is sent, its worst-case bound (32,000 input + 2,000 output
+  study and smoke check. It must be a positive, finite amount; `inf` or `nan` refuses every call. Before a call is sent, its worst-case bound (32,000 input + 2,000 output
   tokens at the verified rates) is reserved in `~/.faultlab/spend-ledger.sqlite3` (or `FAULTLAB_SPEND_LEDGER`), one ledger
   per machine whatever store a run uses; the reservation
   is refused, before any client exists, when the month's committed total would exceed the cap
@@ -80,11 +90,13 @@ the run) prints what admission would decide: the campaign hold (protected calls 
 the dearest role's per-call bound) against the campaign cap, the live configuration, and the month's
 committed total and room. Nothing is created, started or called; exit code 2 means the run would be refused.
 
-`faultlab study repair` and `faultlab study unseen` ask the same question before they create a store or a
-record (`check_paid_run` in `backend/app/providers/admission.py`): the credentials are present, `--model` is
-the model the settings would really call, it has a usable price, and the study's largest possible Actor cost
-(trials times `--dollars`) fits in what is left of the month. A refusal exits with code 2. For the Claude
-Agent SDK adapter and Mechanic, which run on the subscription, only the API-equivalent price is checked.
+`faultlab run`, `faultlab study repair` and `faultlab study unseen` ask the same question before they create a
+store or a record (`check_paid_run` in `backend/app/providers/admission.py`): the credentials are present, `--model` is
+the model the settings would really call, it has a usable price, and the largest possible Actor cost (trials
+times `--dollars`, or a smaller `--batch-dollars` for a run) fits in what is left of the month. A refusal exits
+with code 2. For the Claude Agent SDK adapter and Mechanic, which run on the subscription, only the
+API-equivalent price is checked. Those two also refuse to be built without a price, so a script or the pytest
+plugin cannot skip the check; without `rates=` they read the shipped table only, not `FAULTLAB_PRICING_TABLE`.
 
 What the monthly ledger does not see: sessions run through the Claude Agent SDK (the `claude-agent` adapter
 and the Claude Code Mechanic). They do not use `RuntimeProvider`, so they write no ledger row; their

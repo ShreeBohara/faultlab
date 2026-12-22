@@ -133,4 +133,4 @@ def test_answers_are_read_strictly_and_the_run_command_needs_live_authorization(
     args = SimpleNamespace(adapter="pack-actor", model=MODEL, execute_live=False, dollars=0.0, rule_policy=None, advice_presentation=None,
                            pack=PACK.pack_id)
     with pytest.raises(ValueError, match="--execute-live"):
-        build_adapter(args)
+        build_adapter(args, trials=1)

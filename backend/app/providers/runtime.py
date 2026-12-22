@@ -20,7 +20,7 @@ from app.contracts.models import (MODEL_INPUT_TOKEN_LIMIT, MODEL_OUTPUT_TOKEN_LI
                                   TaskReport, canonical_json, content_hash)
 from app.contracts.tokens import validate_model_input
 from app.providers import redact_text
-from app.providers.admission import UnpricedModel, price_for_role
+from app.providers.admission import PaidCallRefused, UnpricedModel, monthly_cap, price_for_role
 from app.providers.catalog import (UnknownProviderError, client_spec, parse_model_ref, provider_secrets,
                                    request_profile)
 from app.providers.spend import MonthlyCapExceeded, SpendLedger
@@ -225,6 +225,10 @@ class RuntimeProvider:
             price = price_for_role(self._settings, role)
         except UnpricedModel as error:
             raise RuntimeProviderError(str(error), code="UNPRICED_MODEL") from None
+        try:
+            cap = monthly_cap(self._settings)
+        except PaidCallRefused as error:
+            raise RuntimeProviderError(str(error), code="MONTHLY_CAP") from None
         rates, bound = price.rates, price.bound_usd
         # A subscription call moves no money: the monthly ledger records it at zero with the API-equivalent
         # bound in the note, while the campaign ledger still charges the equivalent cost (shadow pricing).
@@ -232,7 +236,7 @@ class RuntimeProvider:
         try:
             charge_id = self._spend_ledger().reserve(
                 provider=ref.provider, model=ref.ref, role=role, bound_usd=0.0 if subscription else bound,
-                cap_usd=self._settings.faultlab_monthly_dollar_cap,
+                cap_usd=cap,
                 note=f"subscription; api-equivalent bound {bound:.6f}" if subscription else "")
         except MonthlyCapExceeded as error:
             raise RuntimeProviderError(str(error), code="MONTHLY_CAP") from None
