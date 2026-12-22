@@ -1,12 +1,34 @@
 #!/usr/bin/env bash
 # Build both distributions, `faultlab` and `effectsafe`: a source archive and a wheel of each.
 #   ./packaging/build.sh [OUTPUT_DIR]      (default: dist/, which git ignores)
-# Each wheel is built from its own source archive, so both are proven usable. Needs uv; uploads nothing.
+# Builds the current commit, from a temporary copy of its files, and refuses while anything is uncommitted: a file nobody
+# committed can neither ship nor go unnoticed. Each wheel is built from its own source archive, so both are proven usable.
+# Needs git and uv; uploads nothing.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${1:-$ROOT/dist}"
 command -v uv >/dev/null || { echo "packaging/build.sh needs uv: https://docs.astral.sh/uv/" >&2; exit 2; }
+
+if ! top="$(git -C "$ROOT" rev-parse --show-toplevel)" || ! [[ "$top" -ef "$ROOT" ]]; then
+  echo "packaging/build.sh builds a commit, and $ROOT is not a git checkout" >&2
+  exit 2
+fi
+changes="$(git -C "$ROOT" status --porcelain --untracked-files=all)"
+if [[ -n "$changes" ]]; then
+  printf 'packaging/build.sh builds a clean commit. Commit or remove these first:\n%s\n' "$changes" >&2
+  exit 2
+fi
+COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
+
+SOURCE="$(mktemp -d "${TMPDIR:-/tmp}/faultlab-build.XXXXXX")"
+trap 'rm -rf -- "$SOURCE"' EXIT
+trap 'exit 130' INT TERM
+# Only what a build reads. The rest of the repository, saved evidence included, is never copied.
+git -C "$ROOT" archive --format=tar "$COMMIT" -- .gitignore LICENSE pyproject.toml packaging faultlab effectsafe taskpacks \
+  backend/app/contracts/models.py backend/app/contracts/task_text.py backend/app/referee/checks.py | tar -xf - -C "$SOURCE"
+
 mkdir -p "$OUT"
 OUT="$(cd -- "$OUT" && pwd)"
-uv build --no-config --out-dir "$OUT" "$ROOT/effectsafe"
-uv build --no-config --out-dir "$OUT" "$ROOT"
+printf 'Building commit %s\n' "$COMMIT"
+uv build --no-config --out-dir "$OUT" "$SOURCE/effectsafe"
+uv build --no-config --out-dir "$OUT" "$SOURCE"

@@ -41,14 +41,13 @@ faultlab = "faultlab.__main__:main"
 [tool.hatch.version]
 path = "faultlab/__init__.py"
 
-# Both targets list what goes in, so a new file elsewhere in the repository can never slip into a release.
+# Both targets list what goes in. A module inside these folders ships, so build.sh builds the committed files only.
 [tool.hatch.build]
 include = [
   "/faultlab/**/*.py",
   # The bookings task keeps its top-level path: the checker's path is part of the task's fingerprint.
   "/taskpacks/__init__.py",
-  "/taskpacks/bookings_move_with_hold/*.py",
-  "/taskpacks/bookings_move_with_hold/cases/development.json",
+  "/taskpacks/bookings_move_with_hold/*.py",                 # its cases/ stay out: the pack carries the eight cases itself
 ]
 exclude = [
   "/faultlab/research",                                      # needs backend/app; not part of 0.1
