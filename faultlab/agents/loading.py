@@ -43,7 +43,7 @@ def load_agent(agent: str | Callable, *, settings: dict | None = None, model: st
         path, name = _split(agent)
         source = _read(path)
         own = _own_files(path, source)
-        module = _execute(path, source, own)
+        module = _execute(path, source, own, name)
         try:
             function = _find(module, name, path)
             _check(function, f"{path.name}:{name}")
@@ -84,7 +84,7 @@ def _read(path: Path) -> bytes:
         raise AgentLoadError(f"{path} cannot be read: {error.strerror}") from None
 
 
-def _execute(path: Path, source: bytes, own: OwnFiles) -> ModuleType:
+def _execute(path: Path, source: bytes, own: OwnFiles, name: str) -> ModuleType:
     """Run exactly the bytes that were read and hashed, as a module of its own, with the file's folder open to its imports."""
     try:
         code = compile(source, str(path), "exec", dont_inherit=True)
@@ -100,7 +100,8 @@ def _execute(path: Path, source: bytes, own: OwnFiles) -> ModuleType:
         exec(code, module.__dict__)
     except (Exception, SystemExit) as error:
         _undo(module, own)
-        raise AgentLoadError(f"{path.name} failed while it was loading: {type(error).__name__}: {str(error)[:300]}") from error
+        raise AgentLoadError(f"{path.name} failed while it was loading: {type(error).__name__}: {str(error)[:300]}"
+                             + _package_hint(path, error, name)) from error
     return module
 
 
@@ -118,6 +119,19 @@ def _own_files(path: Path, source: bytes, package: str = "") -> OwnFiles:
         raise AgentLoadError(str(error)) from None
     except OSError as error:
         raise AgentLoadError(f"{error.filename} cannot be read: {error.strerror}") from None
+
+
+def _package_hint(path: Path, error: BaseException, function: str) -> str:
+    """What to do when a file inside a package was named: loaded by its path, it does not know its package."""
+    names, folder = [path.stem], path.parent
+    while (folder / "__init__.py").is_file() and folder.name.isidentifier():
+        names.insert(0, folder.name)
+        folder = folder.parent
+    missing = getattr(error, "name", None) or ""
+    if len(names) == 1 or not isinstance(error, ImportError) or not ("relative import" in str(error) or missing.partition(".")[0] == names[0]):
+        return ""
+    return (f". This file is part of the package {'.'.join(names[:-1])}. Make a small file in {folder}, for example "
+            f"run_agent.py, with the line \"from {'.'.join(names)} import {function}\", and name it instead: run_agent.py:{function}")
 
 
 def _find(module: ModuleType, name: str, path: Path) -> Any:

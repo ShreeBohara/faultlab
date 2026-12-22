@@ -287,6 +287,20 @@ def test_a_function_brings_its_helpers_into_its_identity_too(tmp_path, monkeypat
     assert adapter.function(None) == "one!"
 
 
+@pytest.mark.parametrize("line", ["from .words import WORD", "from faultlab_test_package.words import WORD"])
+def test_a_file_inside_a_package_gets_a_hint(tmp_path, line):
+    package = tmp_path / "faultlab_test_package"
+    write(package, "__init__.py", "")
+    write(package, "words.py", "WORD = 'one'\n")
+    path = write(package, "agent.py", f"{line}\ndef agent(task): return WORD\n")
+    with pytest.raises(AgentLoadError) as caught:
+        load_agent(f"{path}:agent")
+    assert "part of the package faultlab_test_package" in str(caught.value)
+    assert "from faultlab_test_package.agent import agent" in str(caught.value)
+    outside = write(tmp_path, "run_agent.py", "from faultlab_test_package.agent import agent\n")     # what the hint says works
+    assert load_agent(f"{outside}:agent").function(None) == "one"
+
+
 def named(task):
     return {}
 
