@@ -88,12 +88,14 @@ therefore say where its key goes; a contract that does not is **refused** when i
 
 ```python
 sent = journal.dispatch_with_key("op-1")
-reply = http.post(url, content=sent.original_bytes, headers={"Idempotency-Key": sent.key})   # your provider's header name
+reply = http.post(url, content=sent.body, headers={"Idempotency-Key": sent.key})   # your provider's header name
 journal.deliver(sent.attempt_id, ...)
 ```
 
 - Plain `dispatch` **refuses** an operation whose key is not in the bytes (`JournalError`, no attempt recorded), so the key
   cannot be forgotten in silence.
+- It returns an object, not a tuple: `attempt_id`, `key`, `key_placement`, `original_bytes` (text) and `body` (the same as UTF-8
+  bytes). With plain `dispatch`, encode the text as UTF-8 yourself before you send it.
 - `dispatch_with_key` works for every operation, with the same refusals as `dispatch`. `key` is `None` when there is none to
   send: reads, natural keys and writes without a key.
 - **Your own key.** With `"field"`, a payload that already has an `idempotency_key` keeps it. It must be non-empty text: a number,

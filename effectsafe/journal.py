@@ -22,12 +22,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
 from threading import RLock
-from typing import NamedTuple
 from uuid import uuid4
 
 from effectsafe.contract import STORED, ToolContract
@@ -54,12 +54,19 @@ class UnsafeResend(JournalError):
     forgotten its key, and an earlier attempt may have acted."""
 
 
-class KeyedDispatch(NamedTuple):
-    """One recorded attempt and everything the request must carry (``Journal.dispatch_with_key``)."""
+@dataclass(frozen=True, kw_only=True)
+class KeyedDispatch:
+    """One recorded attempt and everything the request must carry (``Journal.dispatch_with_key``). Read it by name: a later
+    version may add fields."""
     attempt_id: str
     original_bytes: str
     key: str | None               # None when the provider needs no key from the caller
     key_placement: str | None     # "field": already in original_bytes; "header" or "directive": the caller must add it
+
+    @property
+    def body(self) -> bytes:
+        """``original_bytes`` as the UTF-8 bytes to put on the wire."""
+        return self.original_bytes.encode("utf-8")
 
 
 def _utc_now() -> datetime:
@@ -323,7 +330,8 @@ class Journal:
                 self._db.execute("INSERT INTO key_uses VALUES (?,?,?,?)",
                                  (attempt_id, operation["action"], operation["key"], now.isoformat()))
             self._db.execute("UPDATE operations SET state=? WHERE operation_id=?", (state.model_dump_json(), operation_id))
-            return KeyedDispatch(attempt_id, operation["original_bytes"], operation["key"], contract.key_placement)
+            return KeyedDispatch(attempt_id=attempt_id, original_bytes=operation["original_bytes"], key=operation["key"],
+                                 key_placement=contract.key_placement)
 
     def _require_live_key(self, operation: dict, now: datetime) -> None:
         """Refuse a resend that could act twice unless the provider must still remember the operation's key."""

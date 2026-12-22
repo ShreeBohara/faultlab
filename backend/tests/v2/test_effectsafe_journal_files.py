@@ -41,9 +41,9 @@ def test_a_reopened_journal_accepts_the_same_contract_whatever_order_its_sets_we
     with Journal(old_file, namespace="run") as journal:
         operation = journal.prepare(charge("lost"), CHARGE)
         assert operation["state"].outcome == UNKNOWN and operation["contract"] == CHARGE
-        attempt, sent, key, _ = journal.dispatch_with_key("lost")
-        assert (sent, key) == (operation["original_bytes"], operation["key"])
-        assert journal.deliver(attempt, Evidence(transport="ok", status="SUCCEEDED", receipt_id="r-9")).outcome == SUCCEEDED
+        sent = journal.dispatch_with_key("lost")
+        assert (sent.original_bytes, sent.key) == (operation["original_bytes"], operation["key"])
+        assert journal.deliver(sent.attempt_id, Evidence(transport="ok", status="SUCCEEDED", receipt_id="r-9")).outcome == SUCCEEDED
         with pytest.raises(JournalError, match="contract cannot change"):
             journal.prepare(charge("lost"), CHARGE.model_copy(update={"mismatch_behavior": "conflict"}))
 

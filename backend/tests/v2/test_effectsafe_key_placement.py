@@ -1,4 +1,5 @@
 """effectsafe and where a key goes: a caller cannot send a keyed write without noticing that it must add the key itself."""
+from dataclasses import FrozenInstanceError, replace
 import json
 
 import pytest
@@ -42,7 +43,7 @@ def test_plain_dispatch_refuses_a_key_that_is_not_in_the_bytes_and_names_the_met
         assert json.loads(sent.original_bytes) == {"cents": 500}
         assert journal.deliver(sent.attempt_id, LOST).outcome == UNKNOWN
         again = journal.dispatch_with_key("op-1")        # the same key and the same bytes, as a new attempt
-        assert again[1:] == sent[1:] and again.attempt_id != sent.attempt_id
+        assert replace(again, attempt_id=sent.attempt_id) == sent and again.attempt_id != sent.attempt_id
         assert journal.deliver(again.attempt_id, Evidence(transport="ok", status="SUCCEEDED", receipt_id="r")).outcome == SUCCEEDED
 
 
@@ -89,3 +90,14 @@ def test_a_callers_own_text_key_is_kept_as_it_is():
     with Journal(namespace="run") as journal:
         operation = journal.prepare(intent(cents=500, idempotency_key="order-7"), contract("field"))
         assert operation["key"] == "order-7" and json.loads(operation["original_bytes"]) == {"cents": 500, "idempotency_key": "order-7"}
+
+
+def test_a_keyed_dispatch_gives_the_exact_body_as_bytes_and_is_read_by_name():
+    with Journal(namespace="run") as journal:
+        journal.prepare(intent(name="Zoë ☃"), contract("header"))
+        sent = journal.dispatch_with_key("op-1")
+        assert sent.body == sent.original_bytes.encode("utf-8") == '{"name":"Zoë ☃"}'.encode("utf-8")
+        with pytest.raises(TypeError):                   # not a tuple, so a field can be added without breaking a caller
+            attempt, sent_bytes, key, placement = sent
+        with pytest.raises(FrozenInstanceError):
+            sent.key = "other"
