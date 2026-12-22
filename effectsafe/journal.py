@@ -4,7 +4,8 @@ One SQLite file (or ``:memory:``) with three append-only tables. The invariants,
 legacy broker and made task-agnostic:
 
 * an operation's original bytes are pinned by the first ``prepare``; a later ``prepare`` with
-  different bytes for the same operation is refused (``Original intent bytes cannot change``);
+  different bytes for the same operation is refused (``Original intent bytes cannot change``), and so
+  is one with another action or scope;
 * an attempt is journalled before the request leaves (``dispatch`` returns the attempt id and
   the exact bytes to send), so a crash between dispatch and delivery leaves the operation
   ``UNKNOWN``, never ``NOT_STARTED``;
@@ -127,7 +128,7 @@ class Journal:
     # -- operations -------------------------------------------------------------------------
 
     def prepare(self, intent: Intent, contract: ToolContract) -> dict:
-        """Pin an operation's identity and exact bytes; idempotent for identical bytes, refused otherwise."""
+        """Pin an operation's action, scope and exact bytes; idempotent for the same intent, refused for another one."""
         key = None
         if contract.kind == "write" and contract.identity_scope == "client_key":
             # A key the caller already allocated in the payload (a pack's own identities) is kept; otherwise
@@ -140,6 +141,9 @@ class Journal:
             try:
                 row = self._db.execute("SELECT * FROM operations WHERE operation_id=?", (intent.operation_id,)).fetchone()
                 if row is not None:
+                    if (row["action"], row["scope"]) != (intent.action, intent.scope):
+                        raise JournalError(f"An operation's action and scope cannot change: {intent.operation_id} is {row['action']} on "
+                                           f"{row['scope']}, not {intent.action} on {intent.scope}; use a new operation_id")
                     # Compared as promises, not as text: the order a set is written in differs from process to process.
                     if _stored_contract(row) != contract:
                         raise JournalError("An operation's tool contract cannot change")

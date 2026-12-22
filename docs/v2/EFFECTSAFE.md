@@ -17,7 +17,8 @@ never imports `faultlab` (the lab imports it). It is the legacy broker
 - **`journal`**: SQLite, append-only. `prepare` pins the exact bytes (a change is refused, except
   once every attempt so far was refused with an error that proves no effect: the provider never
   started the operation, so the new bytes are pinned instead; a client key the caller already
-  placed in the payload is kept, otherwise one is derived);
+  placed in the payload is kept, otherwise one is derived). The action and scope of an operation never
+  change, not even then: another action or resource is another operation and needs its own id;
   `dispatch` records the attempt before the request leaves and returns the bytes to send
   (`dispatch_with_key` returns the key as well);
   `deliver` folds evidence into the outcome; `observe` folds what a status read reported into
@@ -146,6 +147,7 @@ only when its condition holds, never on a write gate; shape errors refused).
 
 `backend/tests/v2/test_effectsafe_long_operations.py`: thousands of checks, resends and reads, and a locked file.
 `backend/tests/v2/test_effectsafe_terminal_words.py`: declared, undeclared and contradictory words; unchanged fingerprints.
+`backend/tests/v2/test_effectsafe_operation_identity.py`: another action or resource under the same operation id is refused.
 `backend/tests/v2/test_effectsafe_key_placement.py`: a key outside the bytes is never left out in silence.
 `backend/tests/v2/test_effectsafe_key_expiry.py`: the boundary, what counts as the first dispatch, clocks, shared and natural keys.
 `backend/tests/v2/test_effectsafe_journal_files.py`: a journal file written by the version at `0689c4c` opens, accepts the same
