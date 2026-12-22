@@ -15,8 +15,11 @@ from app.native_agents.source import read_agent
 from app.native_agents.transport import NativeAgentProvider, valid_execution
 from app.contracts.models import canonical_json
 
+pytestmark = pytest.mark.slow(part=2)
+
 SAMPLE = Path(__file__).resolve().parents[3] / "examples/native-agent/order_agent.py"
 PRIVATE_MARKER = "NATIVE_CHILD_DIAGNOSTIC_MUST_NOT_ESCAPE"
+HANG_GUARD_SECONDS = 300  # ends a test that would otherwise never end; it decides no result
 
 
 @pytest.fixture
@@ -56,10 +59,16 @@ def assert_reaped(record):
     ("build_agent=None", "NATIVE_AGENT_EOF"),
     ("def build_agent(model,tools):\n    while True:\n        pass", "NATIVE_AGENT_TIMEOUT"),
 ])
-async def test_native_child_protocol_failures_cannot_pass(tmp_path, suffix, code):
+async def test_native_child_protocol_failures_cannot_pass(tmp_path, monkeypatch, suffix, code):
+    if code != "NATIVE_AGENT_TIMEOUT":
+        # These children fail by themselves, however long a busy machine takes to start them, so no clock may answer
+        # first (a 1.5 s limit did, 2026-12-21). Everything else about the bounded wait, stderr limit included, is real.
+        bounded = NativeAgentProvider._bounded
+        monkeypatch.setattr(NativeAgentProvider, "_bounded",
+                            lambda self, awaitable, timeout: bounded(self, awaitable, None))
     source = authored(tmp_path / "outside-agent.py", suffix)
-    result = await asyncio.wait_for(run_native_agent(tmp_path / "output", source,
-                                                    healthy=True, turn_timeout_seconds=1.5), timeout=9)
+    result = await asyncio.wait_for(run_native_agent(tmp_path / "output", source, healthy=True,
+                                                    turn_timeout_seconds=1.5), timeout=HANG_GUARD_SECONDS)
     assert result["status"] == "INCOMPLETE" and result["complete"] is False
     assert result["model_double_calls"] == 0
     trial, = result["trials"]
