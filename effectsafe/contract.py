@@ -72,6 +72,9 @@ class ToolContract(BaseModel):
             problems.append(f"both pending and terminal: {_words(self.pending_states & self.terminal_states)}")
         if self.success_states & self.failure_states:
             problems.append(f"declared as both success and failure: {_words(self.success_states & self.failure_states)}")
+        opposite = (self.success_states & {"FAILED"}) | (self.failure_states & {"SUCCEEDED"})
+        if opposite:
+            problems.append(f"declared as the opposite of what they say: {_words(opposite)}")
         if self.undeclared_terminal_states:
             problems.append(f"terminal, but in neither success_states nor failure_states: {_words(self.undeclared_terminal_states)}")
         unused = (self.success_states | self.failure_states) - self.terminal_states - _STANDARD_WORDS

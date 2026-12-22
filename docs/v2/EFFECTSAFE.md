@@ -117,8 +117,8 @@ ToolContract(name="charge", kind="write", identity_scope="client_key", key_place
 ```
 
 - Creating a contract is **refused** when a terminal word has no declared meaning, when a word is declared as both success and
-  failure, when a word is in both `pending_states` and `terminal_states`, or when a success or failure word is missing from
-  `terminal_states`. The rest of the words are never assumed to be failures.
+  failure, when `FAILED` is declared as success or `SUCCEEDED` as failure, when a word is in both `pending_states` and
+  `terminal_states`, or when a success or failure word is missing from `terminal_states`. The rest of the words are never assumed to be failures.
 - Words are matched exactly, including upper and lower case. A word the contract does not list settles nothing: after a
   dispatch the outcome stays `UNKNOWN`, and from a status read it is only recorded.
 - The two new fields appear in a contract's JSON only when they differ from the standard words, so task fingerprints and
@@ -199,7 +199,8 @@ A file carries a format number (SQLite's `PRAGMA user_version`; now `1`).
 | of the current format | Writes nothing. |
 | from a newer version | Refused (`JournalError`) and left alone. |
 
-Versions before the number do not look at it, so do not go back to one with a file a later version has opened.
+An empty path is refused: SQLite would keep the journal in a nameless file and delete it on close. Use `":memory:"` to keep nothing
+on purpose. Versions before the number do not look at it, so do not go back to one with a file a later version has opened.
 
 ## Evidence
 

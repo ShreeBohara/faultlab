@@ -46,6 +46,9 @@ def test_two_success_words_agree_with_each_other():
     (dict(terminal_states=frozenset({"PAID", "DECLINED"}), success_states=frozenset({"PAID"})), "DECLINED"),  # the rest is not implied
     (dict(success_states=frozenset({"SUCCEEDED", "PAID"})), "PAID"),                                          # a meaning, but not terminal
     (dict(success_states=frozenset({"SUCCEEDED", "FAILED"})), "FAILED"),                                      # two meanings
+    (dict(success_states=frozenset({"FAILED"}), failure_states=frozenset({"SUCCEEDED"})), "opposite.*FAILED, SUCCEEDED"),
+    (dict(success_states=frozenset({"SUCCEEDED", "FAILED"}), failure_states=frozenset()), "opposite.*FAILED"),
+    (dict(terminal_states=frozenset({"PAID"}), success_states=frozenset({"PAID"}), failure_states=frozenset({"SUCCEEDED"})), "opposite.*SUCCEEDED"),
 ])
 def test_a_contract_whose_words_do_not_add_up_is_refused_when_it_is_created(words, complaint):
     with pytest.raises(ValidationError, match=complaint):

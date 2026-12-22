@@ -94,6 +94,9 @@ class Journal:
 
         ``clock`` returns the current time with its time zone; every record is stamped with it, in UTC.
         """
+        if str(path) == "":
+            raise JournalError("A journal needs a path: SQLite deletes a file without a name when it is closed. To keep nothing on "
+                               "purpose, use \":memory:\"")
         if not isinstance(namespace, str) or not namespace:
             raise JournalError("A journal needs a namespace: non-empty text that names this run, because the same payload in the same "
                                "namespace gets the same key, and a provider drops the second request with a key")

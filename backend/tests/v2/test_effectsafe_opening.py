@@ -38,6 +38,11 @@ def test_a_journal_does_not_open_without_a_namespace(tmp_path):
         assert one.prepare(pay(), PAY)["key"] != other.prepare(pay(), PAY)["key"]
 
 
+def test_an_empty_path_is_refused_because_nothing_would_be_kept():
+    with pytest.raises(JournalError, match="path"):
+        Journal("", namespace="run")
+
+
 def test_a_new_file_carries_the_format_number_and_opening_it_again_writes_nothing(tmp_path):
     path = tmp_path / "journal.sqlite3"
     with Journal(path, namespace="run") as journal:
