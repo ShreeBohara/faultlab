@@ -21,6 +21,7 @@ concurrency:
 jobs:
   # The backend suite in six pieces: core is every test without a slow marker, slow1 to slow5 share out the rest.
   # backend/tests/test_suite_layout.py proves that a test is in exactly one piece, and that all six run here.
+  # It runs in core and again in the bookings job, so that no single job can be dropped without a red check.
   backend:
     name: Backend tests (${{ matrix.stage }})
     runs-on: ubuntu-24.04
@@ -67,8 +68,8 @@ jobs:
           python-version: "3.12"
       - name: Install locked backend dependencies
         run: ./scripts/setup.sh --backend-only
-      - name: Run the September bookings task's own tests and the tests in scripts/tests
-        run: ./scripts/test.sh bookings scripts
+      - name: Run the September bookings task's own tests, the tests in scripts/tests and the check of these jobs
+        run: ./scripts/test.sh bookings scripts layout
 
   # Builds both wheels, installs them outside the repository and scores both tasks from the install.
   install:

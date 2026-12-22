@@ -59,22 +59,30 @@ def test_every_test_is_in_exactly_one_piece(expressions, marks):
     assert pieces([*marks, experiment]) == []           # those have their own stage
 
 
-def test_the_other_suites_leave_out_only_the_eight_known_tests(arguments):
+def test_the_other_suites_leave_nothing_out(arguments):
     assert arguments('bookings') == ['-B', '-m', 'pytest', 'taskpacks/bookings_move_with_hold/tests']
-    refused = 'scripts/tests/test_runtime_replication.py::test_unpriced_mismatched_or_underfunded_run_is_refused'
-    left_out = [f'{refused}[{runner}-change{number}]' for runner in ('run_runtime_replication.py', 'run_service_reliability.py')
-                for number in (0, 1, 2, 4)]            # why: scripts/test.sh and docs/v2/TEST_TRIAGE.md
-    assert arguments('scripts') == ['-m', 'pytest', '../scripts/tests', *[a for test in left_out for a in ('--deselect', test)]]
+    assert arguments('scripts') == ['-m', 'pytest', '../scripts/tests']
+    assert arguments('layout') == ['-m', 'pytest', 'tests/test_suite_layout.py']
 
 
 def test_ci_runs_every_piece_on_every_push():
     workflow = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())
     triggers = workflow[True]                             # YAML 1.1 reads the bare word `on` as true
     assert 'push' in triggers and triggers['push'] is None   # every branch, every path
-    job = workflow['jobs']['backend']
-    assert sorted(job['strategy']['matrix']['stage']) == sorted(PIECES)
-    assert set(job['strategy']['matrix']) == {'stage'}
-    for job, command in ((job, './scripts/test.sh ${{ matrix.stage }}'),
-                         (workflow['jobs']['bookings'], './scripts/test.sh bookings scripts')):
-        assert not any(key in part for part in (job, *job['steps']) for key in ('if', 'continue-on-error'))
-        assert command in [step.get('run') for step in job['steps']]
+    matrix = workflow['jobs']['backend']['strategy']['matrix']
+    assert sorted(matrix['stage']) == sorted(PIECES) and set(matrix) == {'stage'}
+
+
+def test_every_job_but_the_weekly_one_runs_on_every_push_and_can_fail():
+    jobs = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
+    commands = {'backend': './scripts/test.sh ${{ matrix.stage }}',
+                'bookings': './scripts/test.sh bookings scripts layout',      # layout: this file, so core is not its only home
+                'install': './scripts/check_install.sh 3.12 3.13 3.14',
+                'v2-offline-batch': './.venv/bin/python -m faultlab run ',
+                'frontend': './scripts/test.sh frontend build browser'}
+    assert set(jobs) == {*commands, 'experiments'}        # a new job is added here too: does it run on every push?
+    for name, command in commands.items():
+        job = jobs[name]
+        assert not [key for part in (job, *job['steps']) for key in ('if', 'continue-on-error') if key in part], name
+        runs = [step.get('run', '') for step in job['steps']]
+        assert any(command in run for run in runs) if name == 'v2-offline-batch' else command in runs, name
