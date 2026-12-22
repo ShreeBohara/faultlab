@@ -13,6 +13,8 @@ transient refusal that proves no effect (the September broker's rule for a hold)
 from __future__ import annotations
 
 import json
+import os
+import re
 from typing import Any, Literal
 
 from pydantic import Field, JsonValue, ValidationError
@@ -41,10 +43,13 @@ class ProtocolError(FaultLabError, ValueError):
 
 
 class AgentError(FaultLabError):
-    """The agent under test failed in its own code: whose fault it is, and what it said."""
+    """The agent under test failed in its own code: whose fault it is, and what it said.
+
+    The message is sealed as evidence that people share, so what looks like a credential is taken out of it here.
+    """
 
     def __init__(self, error_type: str, message: str, where: str = ""):
-        self.error_type, self.message, self.where = plain_text(error_type, 120), plain_text(message, 500), plain_text(where, 200)
+        self.error_type, self.message, self.where = plain_text(error_type, 120), plain_text(without_secrets(message), 500), plain_text(where, 200)
         super().__init__(f"{self.error_type}: {self.message}" + (f" ({self.where})" if self.where else ""))
 
 
@@ -404,6 +409,32 @@ def plain_text(value: Any, limit: int) -> str:
         text = f"<a {type(value).__name__} that cannot be shown>"
     text = text.encode("utf-8", "replace").decode("utf-8")
     return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+_SECRET_NAME = r"[\w-]{0,40}(?:key|token|secret|passw(?:or)?d|credential|authorization|cookie|signature)s?(?:[_-][\w-]{0,40})?"
+_SECRETS = (
+    (re.compile(r"-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*-----|\Z)", re.S), "[removed]"),
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@]+@"), r"\1[removed]@"),                       # a user and password in a URL
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s?#'\"<>]*)[?#][^\s'\"<>]*"), r"\1?[removed]"),        # its query, where signed links keep keys
+    (re.compile(r"(?i)\b(bearer|basic)\s+[\w.~+/=-]{6,}"), r"\1 [removed]"),
+    (re.compile(rf"(?i)({_SECRET_NAME}['\"]?\s*[:=]\s*)(?:'[^']*'|\"[^\"]*\"|(?!bearer |basic )[^\s,;)}}\]]+)"), r"\1[removed]"),
+    (re.compile(r"\b(?:sk|pk|rk|gh[pousr]|github_pat|glpat|hf|xox[a-z]|AIza|AKIA|ASIA)[-_]?[\w*.-]{12,}"), "[removed]"),
+    (re.compile(r"\beyJ[\w-]+\.[\w-]+\.[\w-]*"), "[removed]"),                                      # a signed web token
+)
+
+
+def without_secrets(text: Any) -> str:
+    """``text`` without what looks like a credential: known shapes, and the values of environment variables named like one.
+
+    A safety net, not a guarantee: a secret of an unknown shape that the agent did not read from such a variable stays.
+    """
+    text = plain_text(text, 5000)
+    values = {value for name, value in os.environ.items() if len(value) >= 8 and re.fullmatch(_SECRET_NAME, name, re.I)}
+    for value in sorted(values, key=len, reverse=True):
+        text = text.replace(value, "[removed]")
+    for pattern, replacement in _SECRETS:
+        text = pattern.sub(replacement, text)
+    return text
 
 
 def _clipped(value: Any, limit: int = 2000) -> JsonValue:

@@ -471,6 +471,29 @@ def test_the_agents_own_exception_is_named_as_its_own(lab, error, kind):
     assert envelope.attempt.terminal_reason == "ADAPTER_ERROR:AgentError" and envelope.outcome.execution != "STOPPED"
 
 
+@pytest.mark.parametrize("message", [
+    "Incorrect API key provided: {}", "401 for https://user:{}@api.example.com/v1", "GET https://api.example.com/v1?key={}&a=1 failed",
+    "headers={{'Authorization': 'Bearer {}'}}", "authorization: bearer {}", "password={}", '{{"api_key": "{}"}}', "model rejected {}",
+])
+@pytest.mark.parametrize("shape", ["sk-" + "a1b2" * 6, "plain-" + "value-7"])
+def test_a_credential_in_the_agents_error_is_not_sealed(lab, monkeypatch, message, shape):
+    monkeypatch.setenv("SOME_VENDOR_API_KEY", shape)
+
+    def agent(task):
+        raise RuntimeError(message.format(shape))
+    envelope = lab(agent)
+    assert shape not in envelope.model_dump_json() and "[removed]" in events(envelope, "agent_failed")[0]["message"]
+
+
+def test_a_credential_is_recognised_by_its_shape_and_plain_words_stay():
+    from faultlab.lab.session import without_secrets
+    for text in ("https://u:hunter2@host/x", "https://host/x?sig=hunter2", "Bearer hunter2hunter2", "db_password: hunter2", "TOKEN='hunter2 x'",
+                 "gh" + "p_hunter2" + "0" * 20, "ey" + "Jhunter2.abc.def"):
+        assert "hunter2" not in without_secrets(text), text
+    for text in ("KeyError: 'price'", "list index out of range", "No answer from https://host/path after 3 tries", "task failed at line 12"):
+        assert without_secrets(text) == text
+
+
 def test_a_stop_still_stops_the_batch(tmp_path):
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
 
