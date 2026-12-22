@@ -40,6 +40,15 @@ never imports `faultlab` (the lab imports it). It is the legacy broker
   It never rewrites a label, a `write` gate ignores it, and a missing label never passes
   ([VIOLATION_GAP_DESIGN_2026-10-25.md](../VIOLATION_GAP_DESIGN_2026-10-25.md), option B.1).
 
+## Declared, but not acted on
+
+The library stores these contract fields and never uses them to decide anything:
+
+- `retry_safe_errors`: the library never retries by itself, and the only errors that change what `dispatch` allows are those in
+  `errors_proving_no_effect`. Deciding when to retry is up to you; `dispatch` only refuses a resend that could act twice.
+- `commit_boundary`: an answer moves the outcome by its status word, whatever this field says.
+- `status_lookup`: the library never calls this read. Call it yourself and pass the answer to `observe`.
+
 ## Where the key goes
 
 A resend is safe only if the provider receives the key with every attempt. A write with `identity_scope="client_key"` must

@@ -26,8 +26,10 @@ class ToolContract(BaseModel):
     key_retention_seconds: int | None = Field(default=None, ge=0)
     # What a replay with the same key does: replay the first result, conflict, create anew, or unknown.
     mismatch_behavior: Literal["replay", "conflict", "new_effect", "unknown"] = "unknown"
+    # Declared for people and other tools; effectsafe records it and does not act on it.
     commit_boundary: Literal["on_ack", "async", "unknown"] = "unknown"
-    status_lookup: str | None = None             # the read that returns the operation's state, if any
+    # The read that returns the operation's state, if any. effectsafe never calls it: pass what it reports to ``Journal.observe``.
+    status_lookup: str | None = None
     pending_states: frozenset[str] = frozenset({"PENDING"})
     terminal_states: frozenset[str] = frozenset({"SUCCEEDED", "FAILED"})
     # What the terminal words mean. SUCCEEDED and FAILED mean what they say; a provider's own words (PAID, DECLINED) must be
@@ -36,7 +38,9 @@ class ToolContract(BaseModel):
     success_states: frozenset[str] = frozenset({"SUCCEEDED"})
     failure_states: frozenset[str] = frozenset({"FAILED"})
     errors_proving_no_effect: frozenset[str] = frozenset()   # e.g. a 400 validation before admission
-    retry_safe_errors: frozenset[str] = frozenset()          # only meaningful when identity_scope != none
+    # Only meaningful when identity_scope != none. effectsafe records it and does not act on it: it never retries by itself,
+    # and the only errors that change what ``dispatch`` allows are those in ``errors_proving_no_effect``.
+    retry_safe_errors: frozenset[str] = frozenset()
 
     @property
     def resend_is_identity_safe(self) -> bool:
