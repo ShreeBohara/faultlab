@@ -24,16 +24,18 @@ _LABEL = re.compile(r"obs-([1-9][0-9]{0,3})\Z")
 class FunctionAgent(BaseAdapter):
     """Build one with ``faultlab.agents.load_agent``.
 
-    Its identity covers the agent's own file (the version and the digest), the function, the settings given for it, the texts
-    it is shown and this bridge. It does not cover modules the file imports, installed packages, environment variables,
-    files the agent reads, or the model behind an API.
+    Its identity covers the agent's own file (the version and the digest), the files beside it that its code imports, the
+    function, the settings given for it, the texts it is shown and this bridge. It does not cover installed packages,
+    environment variables, files the code only opens (such as a prompt in a text file), modules whose name is put together
+    while the agent runs, or the model behind an API. Name what matters of these in ``settings``.
     """
 
-    def __init__(self, function: Callable, *, file_name: str, function_name: str, file_sha256: str, settings: dict | None = None,
-                 model: str | None = None):
+    def __init__(self, function: Callable, *, file_name: str, function_name: str, file_sha256: str, own_files: dict[str, str] | None = None,
+                 settings: dict | None = None, model: str | None = None):
         self.function, self._digest, self._runners = function, file_sha256, Runners()
+        self.own_files = dict(own_files or {})         # each file beside the agent's that its code imports, and its sha256
         weakref.finalize(self, self._runners.close).atexit = False
-        identity = {"file_sha256": file_sha256, "function": function_name, "settings": settings or {},
+        identity = {"file_sha256": file_sha256, "own_files": self.own_files, "function": function_name, "settings": settings or {},
                     "bridge": tree_digest(Path(__file__).parent), "max_refused_calls": MAX_REFUSED_CALLS}
         self.spec = AdapterSpec(adapter_id=f"{file_name}:{function_name}"[-200:], version=f"sha256:{file_sha256}",
                                 model=model or MODEL_NOT_DECLARED, packs=list(BRIEFS), settings_digest=content_hash(identity),

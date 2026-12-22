@@ -6,10 +6,8 @@ that came from a request, a bundle or saved data.
 
 from __future__ import annotations
 
-import ast
 import functools
 from hashlib import sha256
-import importlib.machinery
 import inspect
 import itertools
 import json
@@ -19,6 +17,7 @@ from types import ModuleType
 from typing import Any, Callable
 
 from faultlab.agents.function_agent import FunctionAgent
+from faultlab.agents.own_files import Clash, OwnFiles
 from faultlab.core import FaultLabError
 
 _numbers = itertools.count(1)
@@ -33,6 +32,9 @@ def load_agent(agent: str | Callable, *, settings: dict | None = None, model: st
 
     ``settings`` is a small JSON object that becomes part of the agent's identity. It is required for a callable that carries
     values its file does not show, such as a closure or a ``functools.partial``. ``model`` names the model for the record.
+
+    The files beside the agent that its code imports belong to it (see ``own_files``). Two agents in one program whose files
+    clash, such as two different ``tools.py``, are refused: run them as two separate commands.
     """
     settings = _settings(settings)
     if model is not None and (not isinstance(model, str) or not 1 <= len(model) <= 200):
@@ -40,16 +42,25 @@ def load_agent(agent: str | Callable, *, settings: dict | None = None, model: st
     if isinstance(agent, str):
         path, name = _split(agent)
         source = _read(path)
-        function = _find(_execute(path, source), name, path)
-        _check(function, f"{path.name}:{name}")
+        own = _own_files(path, source)
+        module = _execute(path, source, own)
+        try:
+            function = _find(module, name, path)
+            _check(function, f"{path.name}:{name}")
+        except AgentLoadError:
+            _undo(module, own)
+            raise
         return FunctionAgent(function, file_name=path.name, function_name=name, file_sha256=sha256(source).hexdigest(),
-                             settings=settings, model=model)
+                             own_files=own.digests, settings=settings, model=model)
     if not callable(agent):
         raise AgentLoadError(f'Give a function, or a string such as "my_agent.py:agent", not a {type(agent).__name__}')
     _check(agent, getattr(agent, "__qualname__", type(agent).__name__))
     path, name = _origin(agent, settings)
-    return FunctionAgent(agent, file_name=path.name, function_name=name, file_sha256=sha256(_read(path)).hexdigest(),
-                         settings=settings, model=model)
+    source, home = _read(path), sys.modules.get(getattr(agent, "__module__", None) or "")
+    own = _own_files(path, source, getattr(home, "__package__", None) or "")
+    own.remember()
+    return FunctionAgent(agent, file_name=path.name, function_name=name, file_sha256=sha256(source).hexdigest(),
+                         own_files=own.digests, settings=settings, model=model)
 
 
 # -- a file and a function's name ------------------------------------------------------------------------------------
@@ -73,76 +84,40 @@ def _read(path: Path) -> bytes:
         raise AgentLoadError(f"{path} cannot be read: {error.strerror}") from None
 
 
-def _execute(path: Path, source: bytes) -> ModuleType:
+def _execute(path: Path, source: bytes, own: OwnFiles) -> ModuleType:
     """Run exactly the bytes that were read and hashed, as a module of its own, with the file's folder open to its imports."""
     try:
-        tree = ast.parse(source, filename=str(path))
         code = compile(source, str(path), "exec", dont_inherit=True)
     except (SyntaxError, ValueError) as error:         # ValueError: null bytes
         line = f", line {error.lineno}" if getattr(error, "lineno", None) else ""
         raise AgentLoadError(f"{path.name}{line} is not valid Python: {getattr(error, 'msg', None) or error}") from None
-    folder = str(path.parent)
-    _refuse_mixed_neighbours(tree, path)
     # A private name: the file may be called like an installed module without replacing it.
     module = ModuleType(f"_faultlab_agent_{next(_numbers)}_{path.stem}")
     module.__file__ = str(path)
-    added = folder not in sys.path
-    if added:
-        sys.path.insert(0, folder)
-    finder = _InstalledFirst.for_file(path)
+    own.open()
     sys.modules[module.__name__] = module
     try:
         exec(code, module.__dict__)
     except (Exception, SystemExit) as error:
-        sys.modules.pop(module.__name__, None)
-        if added and folder in sys.path:
-            sys.path.remove(folder)
-        if finder is not None:
-            sys.meta_path.remove(finder)
+        _undo(module, own)
         raise AgentLoadError(f"{path.name} failed while it was loading: {type(error).__name__}: {str(error)[:300]}") from error
     return module
 
 
-class _InstalledFirst:
-    """For an agent file named like an installed module (``openai.py``): ``import openai`` finds the installed one, not the file."""
-
-    def __init__(self, name: str, folder: str):
-        self.name, self.folder = name, folder
-
-    @classmethod
-    def for_file(cls, path: Path) -> "_InstalledFirst | None":
-        finder = cls(path.stem, str(path.parent))
-        if any(isinstance(item, cls) and (item.name, item.folder) == (finder.name, finder.folder) for item in sys.meta_path):
-            return None
-        if path.stem in sys.builtin_module_names or finder.find_spec(path.stem) is None:
-            return None
-        sys.meta_path.insert(0, finder)
-        return finder
-
-    def find_spec(self, name: str, path=None, target=None):
-        if path is not None or name != self.name:
-            return None
-        elsewhere = [entry for entry in sys.path if str(Path(entry or ".").resolve()) != self.folder]
-        return importlib.machinery.PathFinder.find_spec(name, elsewhere)
+def _undo(module: ModuleType, own: OwnFiles) -> None:
+    sys.modules.pop(module.__name__, None)
+    own.forget()
 
 
-def _refuse_mixed_neighbours(tree: ast.AST, path: Path) -> None:
-    """Two agents in two folders may each have a ``tools.py``. Python keeps one module per name, so the second agent would
-    silently run with the first one's: say so instead."""
-    names = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names |= {alias.name.partition(".")[0] for alias in node.names}
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            names.add(node.module.partition(".")[0])
-    for name in sorted(names - {path.stem}):
-        loaded = sys.modules.get(name)
-        if loaded is None or not ((path.parent / f"{name}.py").is_file() or (path.parent / name / "__init__.py").is_file()):
-            continue
-        origin = getattr(loaded, "__file__", None)
-        if origin is None or path.parent not in Path(origin).resolve().parents:
-            raise AgentLoadError(f"{path.name} imports {name} from its own folder, but another module named {name} is already loaded"
-                                 + (f" ({origin})" if origin else "") + ". Rename one of them, or run the agents separately.")
+def _own_files(path: Path, source: bytes, package: str = "") -> OwnFiles:
+    try:
+        own = OwnFiles(path, source, package)
+        own.check()
+        return own
+    except Clash as error:
+        raise AgentLoadError(str(error)) from None
+    except OSError as error:
+        raise AgentLoadError(f"{error.filename} cannot be read: {error.strerror}") from None
 
 
 def _find(module: ModuleType, name: str, path: Path) -> Any:
