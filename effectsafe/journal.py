@@ -60,6 +60,11 @@ def _stored_contract(row) -> ToolContract:
     return ToolContract.model_validate_json(row["contract"], context=STORED)
 
 
+def _settling_words(contract: ToolContract) -> frozenset[str]:
+    """The words a status read can move an outcome with; a terminal word without a declared meaning is not one."""
+    return (contract.terminal_states - contract.undeclared_terminal_states) | contract.pending_states
+
+
 def _reconcile(state: OperationState, evidence: Evidence, contract: ToolContract) -> OperationState:
     return reconcile(state, evidence, terminal_states=contract.terminal_states, pending_states=contract.pending_states,
                      success_states=contract.success_states, failure_states=contract.failure_states)
@@ -231,8 +236,9 @@ class Journal:
                 where = f"goes in a {contract.key_placement}" if contract.key_placement else "is separate, and its contract does not say where it goes"
                 raise JournalError(f"{operation['action']} on {operation['scope']}: the key {where}, so the bytes alone are not the whole "
                                    "request; call dispatch_with_key, which also returns the key, and add it yourself")
-            if contract.kind == "write" and state.attempts and not contract.resend_is_identity_safe and state.effect_possibly_pending:
-                raise UnsafeResend(f"{operation['action']} on {operation['scope']}: an earlier attempt may have taken effect "
+            # Also before the first attempt: a status read may have shown that the operation was sent from somewhere else.
+            if contract.kind == "write" and not contract.resend_is_identity_safe and state.effect_possibly_pending:
+                raise UnsafeResend(f"{operation['action']} on {operation['scope']}: it may already have taken effect "
                                    f"and the provider cannot recognise a resend (outcome {state.outcome})")
             if contract.kind == "write" and state.outcome in ("SUCCEEDED", "FAILED", "CONFLICT") and not contract.resend_is_identity_safe:
                 raise UnsafeResend(f"{operation['action']} on {operation['scope']} already reached {state.outcome}")
@@ -259,32 +265,40 @@ class Journal:
 
     def _require_live_key(self, operation: dict, now: datetime) -> None:
         """Refuse a resend that could act twice unless the provider must still remember the operation's key."""
-        operation_id, action, key = operation["operation_id"], operation["action"], operation["key"]
+        operation_id, action, key, contract = operation["operation_id"], operation["action"], operation["key"], operation["contract"]
         if key is None:                                # a natural key: known to the provider, not to the journal
-            first = self._db.execute("SELECT MIN(dispatched_at) FROM attempts WHERE operation_id=?", (operation_id,)).fetchone()[0]
+            uses = "SELECT attempt_id, dispatched_at AS at FROM attempts WHERE operation_id=:id"
         else:
             # The second half finds attempts recorded before key_uses existed, by the key their operation has now.
-            first = self._db.execute("""SELECT MIN(at) FROM (
-                SELECT dispatched_at AS at FROM key_uses WHERE action=:action AND key=:key
-                UNION ALL SELECT a.dispatched_at FROM operations o JOIN attempts a ON a.operation_id=o.operation_id
-                    WHERE o.action=:action AND o.key=:key AND NOT EXISTS (SELECT 1 FROM key_uses k WHERE k.attempt_id=a.attempt_id))""",
-                                     {"action": action, "key": key}).fetchone()[0]
+            uses = """SELECT attempt_id, dispatched_at AS at FROM key_uses WHERE action=:action AND key=:key
+                UNION ALL SELECT a.attempt_id, a.dispatched_at FROM operations o JOIN attempts a ON a.operation_id=o.operation_id
+                    WHERE o.action=:action AND o.key=:key AND NOT EXISTS (SELECT 1 FROM key_uses k WHERE k.attempt_id=a.attempt_id)"""
+        names = {"id": operation_id, "action": action, "key": key, "words": json.dumps(sorted(_settling_words(contract)))}
+        first = self._db.execute(f"SELECT MIN(at) FROM ({uses})", names).fetchone()[0]
+        # When a status read first showed the operation at the provider, and the first send that can explain it.
+        seen = self._db.execute("""SELECT MIN(received_at) FROM observations WHERE operation_id=:id AND json_extract(evidence, '$.transport')='ok'
+            AND json_extract(evidence, '$.status') IN (SELECT value FROM json_each(:words))""", names).fetchone()[0]
+        acted = seen and self._db.execute(f"""SELECT MIN(at) FROM ({uses}) u WHERE NOT EXISTS (SELECT 1 FROM deliveries d
+            WHERE d.attempt_id=u.attempt_id AND json_extract(d.evidence, '$.proves_no_effect'))""", names).fetchone()[0]
         latest = self._db.execute("""SELECT MAX(at) FROM (
             SELECT dispatched_at AS at FROM attempts WHERE operation_id=:id
             UNION ALL SELECT dispatched_at FROM key_uses WHERE action=:action AND key=:key
             UNION ALL SELECT d.received_at FROM attempts a JOIN deliveries d ON d.attempt_id=a.attempt_id WHERE a.operation_id=:id
             UNION ALL SELECT received_at FROM observations WHERE operation_id=:id)""",
-                                  {"id": operation_id, "action": action, "key": key}).fetchone()[0]
-        lifetime = operation["contract"].key_retention_seconds
+                                  names).fetchone()[0]
+        lifetime = contract.key_retention_seconds
         if first is None:
             doubt = "there is no record of when its key was first sent"
         elif now < datetime.fromisoformat(latest):
             doubt = f"the clock went backwards (it reads {now.isoformat()}, the last record is from {latest}), so the age of its key is unknown"
+        elif seen and (acted is None or seen < acted):
+            doubt = f"its key was used somewhere else at an unknown time (a status check found the operation {seen}, before any send from here " \
+                    "that can explain it)"
         elif (now - datetime.fromisoformat(first)).total_seconds() >= lifetime:
             doubt = f"the provider may have forgotten its key (first sent {first}, remembered for {lifetime} s, now {now.isoformat()})"
         else:
             return
-        raise UnsafeResend(f"{action} on {operation['scope']}: an earlier attempt may have taken effect and {doubt}; a resend could act "
+        raise UnsafeResend(f"{action} on {operation['scope']}: it may already have taken effect and {doubt}; a resend could act "
                            f"a second time, so check the operation's status instead (outcome {operation['state'].outcome})")
 
     def deliver(self, attempt_id: str, evidence: Evidence) -> OperationState:
@@ -322,8 +336,7 @@ class Journal:
             contract, state = operation["contract"], operation["state"]
             if contract.kind != "write":
                 raise JournalError("Only a write has an outcome a status read can report")
-            known = (contract.terminal_states - contract.undeclared_terminal_states) | contract.pending_states
-            if evidence.transport == "ok" and evidence.status in known:
+            if evidence.transport == "ok" and evidence.status in _settling_words(contract):
                 state = _reconcile(state, evidence, contract)
             else:
                 state.note(f"observed:{evidence.transport}:{evidence.status or evidence.error_code or ''}")

@@ -25,7 +25,8 @@ never imports `faultlab` (the lab imports it). It is the legacy broker
   the write it reports on (only a pending or terminal state word moves the outcome, so a status
   read can never invent an attempt). A resend is only ever the pinned bytes, and a write
   the provider cannot recognise (`identity_scope == "none"`) is refused while any attempt's
-  effect is unknown (`UnsafeResend`). That refusal, and the same one for a key the provider may have
+  effect is unknown (`UnsafeResend`), and so is its first send once a status read has shown that the operation already
+  exists. That refusal, and the same one for a key the provider may have
   forgotten (below), is how a duplicate hold or payment is prevented.
 - **`outcome`**: the lattice `NOT_STARTED → UNKNOWN → PENDING → SUCCEEDED | FAILED`, plus
   `CONFLICT` for contradicting terminals. `UNKNOWN` and `PENDING` never decay to `NOT_STARTED`; a
@@ -115,7 +116,7 @@ pass the answer to `observe`.
 | The exact boundary? | A resend is allowed while its age is **less than** the lifetime, and refused from exactly the lifetime on. `0` means a resend that could act twice is never allowed. |
 | No lifetime declared (`None`)? | The age is **not checked**, as before: a keyed write may be resent at any time. This means "not declared", not "kept forever", so declare the lifetime whenever the provider documents one. |
 | The clock jumped backwards? | If the clock reads earlier than the last record of this operation or key, the age is unknown and the resend is refused until the clock has caught up. A tiny correction can cause one refusal; try again a moment later. |
-| No record of the first send? | Refused, when a status read showed that the operation exists but this journal never sent it. |
+| Sent from somewhere else? | Refused, when a status read showed the operation at the provider and no send recorded here before that can explain it: there is none, or each provably did nothing. The key was then used at a time the journal does not know. |
 | A natural key? | The same rule, counted from the first attempt of the operation. The journal does not know the key itself, so it cannot see that another operation used it. |
 
 What it cannot do:
@@ -169,6 +170,7 @@ only when its condition holds, never on a write gate; shape errors refused).
 `backend/tests/v2/test_effectsafe_operation_identity.py`: another action or resource under the same operation id is refused.
 `backend/tests/v2/test_effectsafe_key_placement.py`: a key outside the bytes is never left out in silence.
 `backend/tests/v2/test_effectsafe_key_expiry.py`: the boundary, what counts as the first dispatch, clocks, shared and natural keys.
+`backend/tests/v2/test_effectsafe_acted_elsewhere.py`: a status read shows an operation this journal did not send.
 `backend/tests/v2/test_effectsafe_journal_files.py`: a journal file written by the version at `0689c4c` opens, accepts the same
 contract and continues. Contracts are compared as promises, not as text, because the order a set of words is written in changes
 from process to process.
