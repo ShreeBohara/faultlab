@@ -12,9 +12,10 @@ transient refusal that proves no effect (the September broker's rule for a hold)
 
 from __future__ import annotations
 
+import json
 from typing import Any, Literal
 
-from pydantic import Field, JsonValue
+from pydantic import Field, JsonValue, ValidationError
 
 from effectsafe import Evidence, Intent, Journal, JournalError, OperationState
 from faultlab.core import Caps, FaultLabError, StrictModel, canonical_json, content_hash, new_id, utc_now_text
@@ -24,6 +25,7 @@ from faultlab.lab.transport import TIMEOUT_CODE, KernelTransport, TransportResul
 RETRYABLE_STATUSES = frozenset({429, 502, 503, 504})
 INVALID_RESPONSE = "INVALID_SERVICE_RESPONSE"
 RETRYABLE_CODES = frozenset({"TRANSIENT_UNAVAILABLE", "TRANSIENT_ERROR", "TEMPORARY_UNAVAILABLE", "SERVICE_UNAVAILABLE"})
+MAX_REPORT_CHARS = 65536        # a report beyond this is not kept whole: the envelope holds it several times
 
 
 class CapExhausted(FaultLabError):
@@ -36,6 +38,14 @@ class CapExhausted(FaultLabError):
 
 class ProtocolError(FaultLabError, ValueError):
     """The adapter asked for something the pack does not declare."""
+
+
+class AgentError(FaultLabError):
+    """The agent under test failed in its own code: whose fault it is, and what it said."""
+
+    def __init__(self, error_type: str, message: str, where: str = ""):
+        self.error_type, self.message, self.where = plain_text(error_type, 120), plain_text(message, 500), plain_text(where, 200)
+        super().__init__(f"{self.error_type}: {self.message}" + (f" ({self.where})" if self.where else ""))
 
 
 class Observation(StrictModel):
@@ -58,6 +68,9 @@ class Usage(StrictModel):
     output_tokens: int = 0
     dollars_measured: float | None = 0.0       # None once any paid call reported no cost
     ticks: int = 0
+    # Where the model numbers come from: the adapter counted them, the agent reported them, or nobody did (then the
+    # calls and tokens above are not a measured zero, and the dollars are None).
+    model_use: Literal["counted", "reported", "not_reported"] = "counted"
 
 
 class TrialSession:
@@ -129,6 +142,21 @@ class TrialSession:
             self.usage.dollars_measured += float(dollars)
         if self.caps.dollars is not None and self.usage.dollars_measured is not None and self.usage.dollars_measured > self.caps.dollars:
             raise CapExhausted("dollars", self.caps.dollars)
+
+    def expect_reported_usage(self) -> None:
+        """The lab cannot see this agent's model calls: until the agent reports some, nothing is measured."""
+        self.usage.model_use, self.usage.dollars_measured = "not_reported", None
+
+    def report_usage(self, *, model_calls: int = 0, input_tokens: int = 0, output_tokens: int = 0, dollars: float | None = None) -> None:
+        """Add what the agent says it used. The calls are already made, so they are recorded even beyond the plan's
+        cap, where the fixed checks judge them. One report without dollars leaves the trial's dollars unmeasured."""
+        self._require_open()
+        first = self.usage.model_use == "not_reported"
+        self.usage.model_use = "reported"
+        self.usage.model_calls += model_calls
+        if first:
+            self.usage.dollars_measured = 0.0
+        self.account(input_tokens=input_tokens, output_tokens=output_tokens, dollars=dollars)
 
     def _http_attempt(self) -> None:
         if self.caps.http_attempts is not None and self.usage.http_attempts >= self.caps.http_attempts:
@@ -213,6 +241,16 @@ class TrialSession:
                                    "observation_ids": [o.evidence_id for o in self.observations if o.call_id == call_id],
                                    "request": recorded})
         return observation
+
+    def refuse_call(self, tool: Any, inputs: Any, error_code: str, message: str) -> None:
+        """Record a call the lab refused before it became a request: no HTTP attempt, no journal entry, no observation."""
+        self._require_open()
+        self._event("call_refused", {"tool": plain_text(tool, 120), "inputs": _clipped(inputs), "error_code": error_code,
+                                     "message": plain_text(message, 600)})
+
+    def agent_failed(self, error: AgentError) -> None:
+        """Record that the agent's own code raised, with its message."""
+        self._event("agent_failed", {"error_type": error.error_type, "message": error.message, "where": error.where})
 
     def _deliver(self, call_id, attempt_id, tool, contract, operation_id, result: TransportResult, reports_on: str | None,
                  request: dict | None = None) -> Observation:
@@ -333,27 +371,79 @@ class TrialSession:
         self._event("rule_step", {"hook": hook, **payload})
 
     def submit(self, report: Any) -> None:
-        """Record the agent's final report exactly as handed over; validity is the referee's question."""
+        """Record the agent's final report exactly as handed over; validity is the referee's question.
+
+        A report that breaks the pack's report shape is the agent's mistake, recorded with the reason. One that is not
+        JSON at all is recorded as a description of it, and None as no report.
+        """
         self._require_open()
         if self.report_submitted:
             raise ProtocolError("A session takes one report")
-        if isinstance(report, StrictModel) or hasattr(report, "model_dump"):
-            report = report.model_dump(mode="json")
+        if report is None:
+            self._event("no_report", {"problem": "the agent ended without a report"})
+            return
+        report, problem = _recordable(report)
+        if problem is None:
+            problem = _shape_problem(self.pack.report_model, report)
         self.report, self.report_submitted = report, True
-        interpreted = None
-        try:
-            interpreted = self.pack.report_model.model_validate(report).model_dump(mode="json")
-        except (TypeError, ValueError):
-            pass
-        self._event("claim", {"report": report, "valid_shape": interpreted is not None})
+        self._event("claim", {"report": report, "valid_shape": problem is None, **({"problem": problem} if problem else {})})
 
     def close(self) -> None:
         self.closed = True
 
 
 def canonical_payload(pinned: str) -> dict:
-    import json
     return json.loads(pinned)
 
 
-__all__ = ["CapExhausted", "Observation", "ProtocolError", "RETRYABLE_CODES", "RETRYABLE_STATUSES", "TrialSession", "Usage"]
+def plain_text(value: Any, limit: int) -> str:
+    """``value`` as text that can always be sealed: valid Unicode, at most ``limit`` characters, whatever the object does."""
+    try:
+        text = value if isinstance(value, str) else str(value)
+    except Exception:
+        text = f"<a {type(value).__name__} that cannot be shown>"
+    text = text.encode("utf-8", "replace").decode("utf-8")
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def _clipped(value: Any, limit: int = 2000) -> JsonValue:
+    """A value for the record: itself when it is small JSON, otherwise a clipped description."""
+    try:
+        text = canonical_json(value)
+        text.encode("utf-8")
+        if len(text) <= limit:
+            return json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        pass
+    return plain_text(value, limit)
+
+
+def _recordable(report: Any) -> tuple[Any, str | None]:
+    """The report as plain JSON, or a description of it and why it is not one."""
+    try:
+        if hasattr(report, "model_dump"):
+            report = report.model_dump(mode="json")
+        text = canonical_json(report)
+        text.encode("utf-8")
+    except Exception as error:
+        return plain_text(report, 2000), f"the report is not JSON: {plain_text(error, 300)}"
+    if len(text) > MAX_REPORT_CHARS:
+        return plain_text(text, 2000), f"the report is {len(text)} characters long; at most {MAX_REPORT_CHARS} are read"
+    return json.loads(text), None
+
+
+def _shape_problem(model: type[StrictModel], report: Any) -> str | None:
+    """Why the report does not follow its schema, in one line per field, or None."""
+    if not isinstance(report, dict):
+        return f"the report is a {type(report).__name__}, not a dict"
+    try:
+        model.model_validate(report)
+        return None
+    except ValidationError as error:
+        issues = error.errors(include_input=False, include_context=False, include_url=False)
+        return plain_text("; ".join(f"{'.'.join(map(str, issue['loc'])) or 'report'}: {issue['msg']}" for issue in issues[:8]), 1000)
+    except (TypeError, ValueError) as error:
+        return plain_text(error, 1000)
+
+
+__all__ = ["AgentError", "CapExhausted", "Observation", "ProtocolError", "RETRYABLE_CODES", "RETRYABLE_STATUSES", "TrialSession", "Usage"]
