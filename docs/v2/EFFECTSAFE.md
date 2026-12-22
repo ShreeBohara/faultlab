@@ -164,8 +164,7 @@ What it cannot do:
 For tests, `Journal(..., clock=...)` takes a function that returns the current time with its time zone. The journal stamps every
 record with it, in UTC.
 
-A file from an earlier version gains one table (`key_uses`, which key each attempt carried) and four indexes when it is first
-opened. Attempts it already holds count from their recorded times. A file that cannot be written can still be read.
+In a file from an earlier version, the attempts it already holds count from their recorded times.
 
 ## Long operations
 
@@ -183,6 +182,20 @@ same however long the operation has run.
 Threads may share one `Journal`: every read and write waits its turn. Processes, or several `Journal` objects, may share one file:
 writers wait for each other for up to five seconds, and then SQLite's `OperationalError: database is locked` is raised.
 A write that fails for this or any other reason is undone completely: nothing is recorded, and the same call may be repeated.
+
+## Journal files
+
+A file carries a format number (SQLite's `PRAGMA user_version`; now `1`).
+
+| The file is | What opening it does |
+|---|---|
+| new | Creates the tables. |
+| from an earlier version (`0`) | Adds the missing tables and indexes and raises the number, in one transaction. What was recorded stays as it was. |
+| from an earlier version, and cannot be written | Reads it as it is. |
+| of the current format | Writes nothing. |
+| from a newer version | Refused (`JournalError`) and left alone. |
+
+Versions before the number do not look at it, so do not go back to one with a file a later version has opened.
 
 ## Evidence
 

@@ -1,6 +1,6 @@
 """The journal: every dispatch recorded before the wire, exact bytes pinned, outcomes reconciled.
 
-One SQLite file (or ``:memory:``) with three append-only tables. The invariants, taken from the
+One SQLite file (or ``:memory:``): the operations, and append-only tables of what happened to them. The invariants, taken from the
 legacy broker and made task-agnostic:
 
 * an operation's original bytes are pinned by the first ``prepare``; a later ``prepare`` with
@@ -33,6 +33,11 @@ from uuid import uuid4
 from effectsafe.contract import STORED, ToolContract
 from effectsafe.intent import Intent, derive_key, digest
 from effectsafe.outcome import NOT_STARTED, Evidence, OperationState, reconcile
+
+
+# The number in a file's ``PRAGMA user_version``. 0: files made before there was a number. 1: adds ``key_uses`` (which key each
+# attempt carried; an operation's key can change with its bytes) and indexes for the lookups a resend makes.
+FORMAT = 1
 
 
 class JournalError(ValueError):
@@ -94,33 +99,52 @@ class Journal:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
-        self._db.executescript("""
-            CREATE TABLE IF NOT EXISTS operations(operation_id TEXT PRIMARY KEY, action TEXT NOT NULL, scope TEXT NOT NULL,
-                intent_hash TEXT NOT NULL, key TEXT, original_bytes TEXT NOT NULL, contract TEXT NOT NULL, state TEXT NOT NULL,
-                prepared_at TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS attempts(attempt_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL, seq INTEGER NOT NULL,
-                bytes_digest TEXT NOT NULL, dispatched_at TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS deliveries(delivery_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL UNIQUE, evidence TEXT NOT NULL,
-                received_at TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS observations(observation_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL,
-                source_attempt_id TEXT, evidence TEXT NOT NULL, received_at TEXT NOT NULL);
-        """)
-        self._append_only("attempts", "deliveries", "observations")
         try:
-            # Added after the first files were written: which key each attempt carried (an operation's key can change with
-            # its bytes), and indexes for the lookups a resend makes.
-            self._db.executescript("""
-                CREATE TABLE IF NOT EXISTS key_uses(attempt_id TEXT PRIMARY KEY, action TEXT NOT NULL, key TEXT NOT NULL,
-                    dispatched_at TEXT NOT NULL);
-                CREATE INDEX IF NOT EXISTS key_uses_by_key ON key_uses(action, key, dispatched_at);
-                CREATE INDEX IF NOT EXISTS operations_by_key ON operations(key);
-                CREATE INDEX IF NOT EXISTS attempts_by_operation ON attempts(operation_id);
-                CREATE INDEX IF NOT EXISTS observations_by_operation ON observations(operation_id);
-            """)
-            self._append_only("key_uses")
-        except sqlite3.OperationalError as error:
-            if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_READONLY:
-                raise                                  # an older file that cannot be written can still be read
+            self._bring_to_format()
+        except BaseException:
+            self._db.close()
+            raise
+
+    def _bring_to_format(self) -> None:
+        """Create the tables of a new file, upgrade an older one, refuse a newer one; a current file is not written to."""
+        found = self._db.execute("PRAGMA user_version").fetchone()[0]
+        if found < FORMAT:
+            try:
+                with self._transaction():
+                    found = self._db.execute("PRAGMA user_version").fetchone()[0]      # another process may have been faster
+                    if found < FORMAT:
+                        self._create_tables()
+                        self._db.execute(f"PRAGMA user_version={FORMAT}")
+                        found = FORMAT
+            except sqlite3.OperationalError as error:
+                # An older file that cannot be written, or lies in a folder that cannot, is still read as it is.
+                if error.sqlite_errorcode & 0xFF not in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN) or \
+                        self._db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operations'").fetchone() is None:
+                    raise
+        if found > FORMAT:
+            raise JournalError(f"This journal file was written by a newer version of effectsafe (format {found}; this version knows "
+                               f"up to {FORMAT}); open it with that version")
+
+    def _create_tables(self) -> None:
+        for statement in (
+            """CREATE TABLE IF NOT EXISTS operations(operation_id TEXT PRIMARY KEY, action TEXT NOT NULL, scope TEXT NOT NULL,
+                intent_hash TEXT NOT NULL, key TEXT, original_bytes TEXT NOT NULL, contract TEXT NOT NULL, state TEXT NOT NULL,
+                prepared_at TEXT NOT NULL)""",
+            """CREATE TABLE IF NOT EXISTS attempts(attempt_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL, seq INTEGER NOT NULL,
+                bytes_digest TEXT NOT NULL, dispatched_at TEXT NOT NULL)""",
+            """CREATE TABLE IF NOT EXISTS deliveries(delivery_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL UNIQUE, evidence TEXT NOT NULL,
+                received_at TEXT NOT NULL)""",
+            """CREATE TABLE IF NOT EXISTS observations(observation_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL,
+                source_attempt_id TEXT, evidence TEXT NOT NULL, received_at TEXT NOT NULL)""",
+            """CREATE TABLE IF NOT EXISTS key_uses(attempt_id TEXT PRIMARY KEY, action TEXT NOT NULL, key TEXT NOT NULL,
+                dispatched_at TEXT NOT NULL)""",
+            "CREATE INDEX IF NOT EXISTS key_uses_by_key ON key_uses(action, key, dispatched_at)",
+            "CREATE INDEX IF NOT EXISTS operations_by_key ON operations(key)",
+            "CREATE INDEX IF NOT EXISTS attempts_by_operation ON attempts(operation_id)",
+            "CREATE INDEX IF NOT EXISTS observations_by_operation ON observations(operation_id)",
+        ):
+            self._db.execute(statement)
+        self._append_only("attempts", "deliveries", "observations", "key_uses")
 
     def _append_only(self, *tables: str) -> None:
         for table in tables:
