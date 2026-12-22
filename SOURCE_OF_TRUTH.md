@@ -59,7 +59,8 @@ readable.
 - **There is no active policy.**
 - **Money:** November's committed Anthropic API spend is **$19.0609** (spend ledger). There is no paid run in progress.
 - **In progress (2026-12-21):** separate chats are fixing the spending cap, false "clean" results and Ctrl-C, and the
-  evidence backup. Nothing is merged until the owner approves.
+  evidence backup, and have started release packages 1 (installable) and 4 (`effectsafe` repairs). Nothing is merged until
+  the owner approves.
 
 ## 3. Phases
 
@@ -71,7 +72,7 @@ readable.
 | v2 Stage 1: core (kernel, packs, lab, adapters, CLI, replay, oracle, test triage, exporters, docs) | Oct–Nov | first cuts; the remainder is listed in [docs/v2/README.md](docs/v2/README.md) |
 | Research on orders: repair studies and unseen-case studies | Oct 26 – Nov 15 | development qualifications and unseen-case results recorded |
 | v2 Stage 2 begins: a second task (bookings) on the same engine | Nov 15–25 | plan steps 1–5 done; screen 3 found repeated mistakes |
-| **Now:** safety and honesty fixes, then release 0.1; the dashboard rebuild beside it | Dec onward | fixes in progress, release planned (§4) |
+| **Now:** safety and honesty fixes, then release 0.1; the dashboard rebuild beside it | Dec onward | fixes in progress; release plan accepted, first two packages started (§4) |
 
 The stages and their budget model are in [docs/PLAN_REVISION_2026-10-24.md](docs/PLAN_REVISION_2026-10-24.md). Stages 2–4 are
 packs, adapters and Bench v1; effectsafe 0.1; and the research track. Stages 5–7 are people work rather than compute.
@@ -83,8 +84,10 @@ The owner chose "fixes, then release" on 2026-12-21.
 1. **Finish and merge the fixes in progress** (§2), each after the owner's OK. *Done when:* all are on `main` and GitHub's
    checks are green.
 2. **Release 0.1:** another developer installs the engine and tests their own agent. The plan, its eight work packages and
-   the owner's six decisions are in [the release note](docs/ADR_RELEASE_0_1_2026-12-21.md) (proposed). It needs no model spend.
-   - Wave 1: installable package; bring your own agent; honest fingerprints; `effectsafe` repairs.
+   the owner's decisions are in [the release note](docs/ADR_RELEASE_0_1_2026-12-21.md), **accepted by the owner on
+   2026-12-21** with both tasks in scope. It needs no model spend.
+   - Wave 1, started: installable package (1); `effectsafe` repairs (4). They share no file with the fixes.
+   - Wave 1, after step 1 is merged: bring your own agent (2); honest fingerprints (3).
    - Wave 2: run and report; a core test suite under five minutes with install tests.
    - Wave 3: the guide; then the release itself.
 3. **Beside step 2: rebuild the dashboard on the new engine** (§6), starting with the audit.
@@ -232,12 +235,14 @@ give-up decision; the command line cannot pick a buggy bookings agent by name. T
 
 ## 10. Open decisions for the owner
 
-- The six release decisions in [§9 of the release note](docs/ADR_RELEASE_0_1_2026-12-21.md#9-decisions-only-the-owner-can-make):
-  scope, package names and accounts, shipping the orders checks, the promise, the two newcomers, the security contact.
+- For release 0.1 ([§9 of the release note](docs/ADR_RELEASE_0_1_2026-12-21.md#9-decisions-only-the-owner-can-make)): who the
+  two newcomers are. The owner also still has to create the PyPI and TestPyPI accounts. The other decisions are made.
 - The amount for the small "explain the label" test (§4, step 4).
 
 ## Change log (newest first)
 
+- 2026-12-21: the owner accepted the plan for 0.1 with both tasks. The names `faultlab` and `effectsafe` are not taken on PyPI.
+  Release packages 1 and 4 started.
 - 2026-12-21: the owner chose "fixes, then release". Added the plan for 0.1; corrected the adapter list and the unseen-case
   results; replaced "one agent at a time" with one writer per area.
 - 2026-12-19: the three pending commits were pushed with the owner's OK; nothing else changed between 11-29 and 12-19.
