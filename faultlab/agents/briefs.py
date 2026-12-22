@@ -26,6 +26,7 @@ HOW_IT_WORKS = """How it works
 - "evidence_id" is the name of a reply: obs-1, obs-2 and so on. Use these names in your report.
 - Some requests are sent a second time automatically. The reply then also lists "earlier_attempts".
 - A call with a wrong tool name or wrong inputs is not sent. Its reply says what was wrong and has no evidence_id.
+- After {refused_calls} calls that were refused in this way, or because a limit was reached, the next one ends the task without a report.
 - The clock of this system moves with your requests, not with real time. Sleeping changes nothing.
 - You can make at most {tool_calls} tool calls. If you use a model, at most {model_calls} model calls.
 - When you are done, hand over one final report. Report only what the replies show."""

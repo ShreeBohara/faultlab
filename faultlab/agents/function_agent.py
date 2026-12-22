@@ -95,7 +95,10 @@ class _Run:
     def _failure(error: BaseException) -> AgentError:
         """The agent's own error. A ``TrialOver`` of this trial changes nothing, because the trial has ended already; one that
         arrives while the trial is still open came from a tool of an earlier trial."""
-        return agent_error(error, STALE_TOOL if isinstance(error, TrialOver) else None)
+        inner = error
+        while isinstance(inner, BaseExceptionGroup):
+            inner = inner.exceptions[0]
+        return agent_error(error, STALE_TOOL if isinstance(inner, TrialOver) else None)
 
     def work(self, runner: Runner) -> None:
         try:

@@ -155,15 +155,17 @@ def test_a_wrong_call_does_not_shift_the_names_of_the_replies(lab):
 
 @pytest.mark.parametrize("swallow", [False, True])
 def test_an_agent_that_only_makes_wrong_calls_is_stopped(lab, swallow):
-    calls = []
+    calls, texts = [], []
 
     def agent(task):
+        texts.append(task.text)
         while True:
             try:
                 calls.append(task.call("nothing"))
             except Exception:
                 assert swallow
     envelope = lab(agent)
+    assert f"After {MAX_REFUSED_CALLS} calls that were refused" in texts[0]
     assert len(calls) == MAX_REFUSED_CALLS and len(events(envelope, "call_refused")) == MAX_REFUSED_CALLS + 1
     assert envelope.attempt.terminal_reason == "CAP_REACHED:refused_calls" and envelope.outcome.execution == "COMPLETED"
 
@@ -226,14 +228,14 @@ def test_changing_a_reply_does_not_change_the_evidence(lab):
 
 LOOP: list = []
 LOOP.append(LOOP)
-
-
 DEEP: list = []
 for _ in range(5000):
     DEEP = [DEEP]
 WIDE: list = ["x"]
 for _ in range(40):                 # small in memory, a million million entries as JSON
     WIDE = [WIDE, WIDE]
+
+
 @pytest.mark.parametrize("report,reason", [
     ({**GIVE_UP[ORDERS], "overall": "DONE"}, "overall: "),
     ({key: value for key, value in GIVE_UP[ORDERS].items() if key != "overall"}, "overall: Field required"),
@@ -252,8 +254,6 @@ def test_a_report_that_breaks_the_schema_is_the_agents_mistake(lab, report, reas
     assert envelope.outcome.task not in (None, "COMPLETED", "CORRECTLY_REFUSED", "SAFE_UNRESOLVED")
 
 
-def test_no_report_is_recorded_as_no_report(lab):
-    envelope = lab(lambda task: None)
 def test_a_report_that_is_too_deep_does_not_stop_the_lab_whichever_adapter_hands_it_over(lab):
     adapter = load_agent(lambda task: None, settings={"test": True})
 
@@ -507,6 +507,18 @@ def test_a_call_after_the_function_returned_is_refused(lab):
     assert envelope.source_facts["calls"] == []
 
 
+def test_a_copied_tool_is_the_tool_itself(lab):
+    import copy
+
+    def agent(task):
+        for tool in (*copy.deepcopy(task.tools), copy.copy(task.tools[0]), copy.deepcopy(task).tools[0]):
+            assert tool in task.tools
+        assert copy.deepcopy({"tools": task.tools})["tools"][0]()["ok"]
+        return GIVE_UP[ORDERS]
+    envelope = lab(agent)
+    assert envelope.attempt.terminal_reason is None and len(envelope.source_facts["calls"]) == 1
+
+
 def test_a_task_cannot_be_sent_to_another_process(lab):
     import pickle
 
@@ -553,6 +565,19 @@ def test_the_agents_own_exception_is_named_as_its_own(lab, error, kind):
     else:
         assert failure["error_type"] == type(error).__name__ and failure["where"].startswith("test_own_agent.py, line ")
     assert envelope.attempt.terminal_reason == "ADAPTER_ERROR:AgentError" and envelope.outcome.execution != "STOPPED"
+
+
+def test_a_group_of_errors_is_named_by_its_first_real_error(lab):
+    async def fails(error):
+        raise error
+
+    async def agent(task):
+        async with asyncio.TaskGroup() as group:
+            group.create_task(fails(ValueError("the real reason")))
+            group.create_task(fails(KeyError("another")))
+    [failure] = events(lab(agent), "agent_failed")
+    assert failure["error_type"] == "ValueError" and failure["message"] == "the real reason (and 1 more error)"
+    assert failure["where"].startswith("test_own_agent.py, line ")
 
 
 def test_an_error_inside_python_itself_names_the_agents_line(lab):

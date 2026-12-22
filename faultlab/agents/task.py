@@ -59,6 +59,11 @@ class Tool:
     async def call_async(self, *inputs: Any, **named: Any) -> dict:
         return await self._bridge.call_async(self.name, _inputs(inputs, named))
 
+    def __deepcopy__(self, memo=None) -> "Tool":        # frameworks copy their settings, and the tools in them
+        return self
+
+    __copy__ = __deepcopy__
+
     def __reduce__(self):
         raise TypeError("A tool works only in the process that runs the trial; it cannot be sent to another one")
 
@@ -70,8 +75,8 @@ class Task:
     """One task for the agent.
 
     ``text`` says what to do, ``tools`` is the list of tools, ``report_schema`` is the JSON Schema of the report to return,
-    and ``details`` holds the names the text mentions, such as the order number. ``limits`` holds the most tool calls and
-    model calls.
+    and ``details`` holds the names the text mentions, such as the order number. ``limits`` holds the most tool calls, model
+    calls and refused calls.
     """
 
     def __init__(self, brief: TaskBrief, intent: dict, limits: dict, bridge: "Bridge"):
@@ -101,6 +106,11 @@ class Task:
         if dollars is not None and (isinstance(dollars, bool) or not isinstance(dollars, (int, float)) or not 0 <= dollars <= MAX_DOLLARS):
             raise ValueError(f"dollars must be a number from 0 to {MAX_DOLLARS}, or left out, not {shown(dollars)}")
         self._bridge.usage(dict(model_calls=model_calls, input_tokens=input_tokens, output_tokens=output_tokens, dollars=dollars))
+
+    def __deepcopy__(self, memo=None) -> "Task":
+        return self
+
+    __copy__ = __deepcopy__
 
     def __reduce__(self):
         raise TypeError("A task works only in the process that runs the trial; it cannot be sent to another one")
@@ -270,7 +280,13 @@ class Bridge:
 
 
 def agent_error(error: BaseException, message: str | None = None, frames: list | None = None) -> AgentError:
-    """The agent's exception in a form the record can hold: its type, its message, and the last line of the agent's code."""
+    """The agent's exception in a form the record can hold: its type, its message, and the last line of the agent's code.
+
+    A group of errors, as an ``asyncio.TaskGroup`` raises it, is named by the first real error inside.
+    """
+    others = 0
+    while isinstance(error, BaseExceptionGroup):
+        others, error = others + len(error.exceptions) - 1, error.exceptions[0]
     frames = traceback.extract_tb(error.__traceback__) if frames is None else frames
     frames = [frame for frame in frames if Path(frame.filename).parent != Path(__file__).parent]
     # The last frame outside Python and installed packages is the most useful one; only the file's name is kept, never its folder.
@@ -280,6 +296,7 @@ def agent_error(error: BaseException, message: str | None = None, frames: list |
         message = str(error) if message is None else message
     except Exception:
         message = "(the error has no readable message)"
+    message += f" (and {others} more error{'s' if others > 1 else ''})" if others else ""
     return AgentError(type(error).__name__, message, f"{Path(last.filename).name}, line {last.lineno}" if last else "")
 
 
@@ -302,7 +319,8 @@ def limits_for(session: TrialSession, brief: TaskBrief) -> dict:
     caps = session.caps
     turns = TURNS if caps.model_calls is None else min(TURNS, caps.model_calls)
     http = KERNEL_HTTP_ATTEMPTS if caps.http_attempts is None else min(KERNEL_HTTP_ATTEMPTS, caps.http_attempts)
-    return {"tool_calls": max(0, min(http, turns - 1)) if brief.one_call_per_turn else http, "model_calls": turns}
+    return {"tool_calls": max(0, min(http, turns - 1)) if brief.one_call_per_turn else http, "model_calls": turns,
+            "refused_calls": MAX_REFUSED_CALLS}
 
 
 __all__ = ["Bridge", "MAX_REFUSED_CALLS", "STALE_TOOL", "TRIAL", "Task", "Tool", "TrialOver", "agent_error", "limits_for"]
