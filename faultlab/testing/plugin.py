@@ -35,12 +35,12 @@ class RunResult:
     store_path: str
     envelopes: list[TrialEnvelope]
     summary: dict
-    not_run: list[dict] = field(default_factory=list)      # the planned trials without a sealed envelope
+    not_run: list[dict] = field(default_factory=list)      # the planned trials that did not run
     stopped: str | None = None                             # why the batch ended early, when it did
 
     @property
     def planned(self) -> int:
-        return len(self.envelopes) + len(self.not_run)
+        return sum(self.summary["attempts"].values())
 
     def incomplete(self) -> str | None:
         """One line when a planned trial did not run: how many ran, how many did not, and why."""
@@ -48,7 +48,7 @@ class RunResult:
             return None
         why = self.stopped or ", ".join(sorted({item["reason"] for item in self.not_run}))
         scenarios = ", ".join(dict.fromkeys(item["scenario_id"] for item in self.not_run))
-        return (f"batch incomplete: {len(self.envelopes)} of {self.planned} planned trials ran, {len(self.not_run)} did not "
+        return (f"batch incomplete: {self.planned - len(self.not_run)} of {self.planned} planned trials ran, {len(self.not_run)} did not "
                 f"({why}); not run: {scenarios}")
 
     def by_scenario(self) -> dict[str, list[TrialEnvelope]]:

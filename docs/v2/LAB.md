@@ -26,7 +26,7 @@ own bound stays inside the batch caps; otherwise it raises `AdmissionRefused` an
 plan without a dollar bound cannot enter a dollar-capped batch. `run_batch` drives one worker
 through a batch. A refusal is never quiet: `run_batch` raises `AdmissionRefused` (`reason`, and `detail`
 with the numbers), the envelopes sealed before it are in the store, and `not_run` lists the planned
-trials without one. `batch_dollars(bound, trials)` is the cap that admits every trial at its full bound.
+trials that did not run: those without an envelope, and those the worker refused before a world existed. `batch_dollars(bound, trials)` is the cap that admits every trial at its full bound.
 
 ## The worker (`faultlab/lab/worker.py`)
 
@@ -126,13 +126,13 @@ missing snapshot and a plan that pins a different checker.
 
 `python -m faultlab run` (options in `ADAPTERS.md`) prints one JSON summary. Besides `trials` (the ones that
 ran) it always has `planned` (how many were scheduled), `not_run` (attempt id, scenario, lifecycle and
-reason of each trial without a sealed envelope) and `stopped` (`reason` and `detail`, or null).
+reason of each trial that did not run) and `stopped` (`reason` and `detail`, or null).
 
 | Exit code | Meaning |
 |---|---|
-| 0 | every planned trial ran and was sealed. Trial outcomes do not change the code: read `trials` |
+| 0 | every planned trial ran. Trial outcomes do not change the code: read `trials` |
 | 2 | the request was refused (bad argument, unknown pack or adapter); nothing ran |
-| 3 | a cap stopped the batch before every planned trial ran; one line on stderr says how many and why |
+| 3 | a planned trial did not run: a cap stopped the batch, or the worker refused the trial before it started; one line on stderr says how many and why |
 | 130 | Ctrl-C: the current trial is sealed as `STOPPED`, no other starts, and one line on stderr says how many ran and how many are left |
 
 After Ctrl-C everything sealed before it is valid, the summary (and the bundle, if asked for) covers it, and the trials

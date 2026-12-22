@@ -79,9 +79,15 @@ def batch_dollars(bound: float | None, trials: int) -> float | None:
 
 
 def not_run(store: TrialStore, batch_id: str, reason: str) -> list[dict]:
-    """Every planned trial of the batch that has no sealed envelope, in order, with why it did not run."""
+    """Every planned trial of the batch that did not run, in order, with why: ``reason`` unless the attempt has its own.
+
+    A trial with no sealed envelope did not run, and neither did one the worker refused before a world existed: its
+    envelope records the refusal and says that no evidence is available.
+    """
+    ran = {envelope.attempt.attempt_id for envelope in store.envelopes(batch_id=batch_id)
+           if envelope.outcome.evidence_completeness != "unavailable"}
     return [{"attempt_id": attempt.attempt_id, "scenario_id": store.plan(attempt.plan_hash).scenario_id, "lifecycle": attempt.lifecycle,
-             "reason": attempt.terminal_reason or reason} for attempt in store.unsealed(batch_id=batch_id)]
+             "reason": attempt.terminal_reason or reason} for attempt in store.attempts(batch_id=batch_id) if attempt.attempt_id not in ran]
 
 
 class Scheduler:

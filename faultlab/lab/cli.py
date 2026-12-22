@@ -6,8 +6,8 @@ the trial store. The referee is chosen explicitly (``--referee legacy`` runs the
 fixed checks through the bridge; ``none`` leaves the task outcome pending).
 
 Exit codes: 0 when every planned trial ran and was sealed, whatever its outcome (read ``trials``); 2 when the request
-was refused before anything ran; 3 when the batch stopped before every planned trial ran (``stopped`` and ``not_run``
-in the output say why and which); 130 after Ctrl-C, which seals the current trial as STOPPED and starts no other.
+was refused before anything ran; 3 when a planned trial did not run (``stopped`` and ``not_run`` in the output say why
+and which); 130 after Ctrl-C, which seals the current trial as STOPPED and starts no other.
 """
 
 from __future__ import annotations
@@ -153,7 +153,8 @@ def main(argv=None) -> int:
             manifest = store.export_bundle(args.bundle, name=batch.name, batch_id=batch.batch_id)
             summary["bundle"] = {"path": args.bundle, "bundle_id": manifest.bundle_id, "manifest_digest": manifest.manifest_digest}
     summary["batch_id"] = batch.batch_id
-    summary["planned"], summary["not_run"], summary["stopped"] = len(envelopes) + len(missing), missing, stopped
+    summary["planned"], summary["not_run"], summary["stopped"] = sum(summary["attempts"].values()), missing, stopped
+    ran = summary["planned"] - len(missing)
     summary["trials"] = [{"attempt_id": e.attempt.attempt_id, "scenario_id": e.plan.scenario_id, "execution": e.outcome.execution,
                           "task": e.outcome.task, "reason": e.attempt.terminal_reason,
                           "violations": [f.property_id for f in e.outcome.findings if f.result == "VIOLATION"],
@@ -161,11 +162,11 @@ def main(argv=None) -> int:
                          for e in envelopes]
     print(json.dumps(summary, indent=2, sort_keys=True))
     if stopped and stopped["reason"] == INTERRUPTED:
-        print(f"Interrupted: {len(envelopes)} of {summary['planned']} trials ran, {len(missing)} left", file=sys.stderr)
+        print(f"Interrupted: {ran} of {summary['planned']} trials ran, {len(missing)} left", file=sys.stderr)
         return EXIT_INTERRUPTED
     if missing:
-        why = f"{stopped['reason']}: {stopped['detail']}" if stopped else "NOT_SEALED"
-        print(f"Batch incomplete: {len(envelopes)} of {summary['planned']} trials ran, {len(missing)} did not ({why})", file=sys.stderr)
+        why = f"{stopped['reason']}: {stopped['detail']}" if stopped else ", ".join(sorted({t["reason"] for t in missing}))
+        print(f"Batch incomplete: {ran} of {summary['planned']} trials ran, {len(missing)} did not ({why})", file=sys.stderr)
         return EXIT_INCOMPLETE
     return 0
 

@@ -96,6 +96,15 @@ def test_a_batch_in_which_no_trial_ran_never_passes(faultlab_lab):
             judge()
 
 
+def test_a_trial_refused_before_it_started_did_not_run(faultlab_lab):
+    agent = orders_adapter("one-name")
+    agent.manifest = orders_adapter("another-name").manifest
+    result = faultlab_lab.run(ORDERS, agent, scenarios=["dev-1"])
+    assert len(result.envelopes) == 1 and result.planned == 1            # the refusal is sealed, but nothing ran
+    with pytest.raises(AssertionError, match=r"0 of 1 planned trials ran, 1 did not \(ADAPTER_MISMATCH\)"):
+        result.assert_clean(require_completed=False, require_faults_fired=False)
+
+
 def test_the_default_batch_cap_admits_every_planned_trial_at_its_full_bound(faultlab_lab):
     result = faultlab_lab.run(ORDERS, orders_adapter("costly", dollars=0.4), scenarios=["dev-1", "dev-5"], k=2, caps=caps(0.4))
     assert len(result.envelopes) == 4 and result.not_run == [] and result.stopped is None

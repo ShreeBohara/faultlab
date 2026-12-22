@@ -164,13 +164,6 @@ class TrialStore:
         rows = self.db.execute(f"SELECT value FROM attempts{where} ORDER BY position, rowid", parameters)
         return [TrialAttempt.model_validate(json.loads(row["value"])) for row in rows]
 
-    def unsealed(self, *, batch_id: str | None = None) -> list[TrialAttempt]:
-        """The attempts with no sealed envelope, in order: never started, still open, or closed by ``recover``."""
-        clause = " AND a.batch_id=?" if batch_id is not None else ""
-        rows = self.db.execute("SELECT a.value FROM attempts a LEFT JOIN envelopes e ON e.attempt_id=a.attempt_id "
-                               f"WHERE e.attempt_id IS NULL{clause} ORDER BY a.position, a.rowid", (batch_id,) if batch_id is not None else ())
-        return [TrialAttempt.model_validate(json.loads(row["value"])) for row in rows]
-
     def claim(self, worker: str, *, batch_id: str | None = None) -> TrialAttempt | None:
         """Move the first READY attempt (by position) to RUNNING for this worker, atomically."""
         with self.transaction() as db:
