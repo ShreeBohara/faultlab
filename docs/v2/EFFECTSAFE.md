@@ -172,8 +172,9 @@ In a file from an earlier version, the attempts it already holds count from thei
 
 ## Long operations
 
-An operation may have any number of attempts, deliveries and status checks (tested with 5,000 checks). Each event costs the
-same however long the operation has run.
+An operation may have any number of attempts, deliveries and status checks (tested with 5,000 checks). Recording one costs the
+same however long the operation has run, with one exception: when the contract declares `key_retention_seconds`, each resend reads all
+earlier records of that operation and its key, so a resend takes longer the more there are.
 
 - `OperationState.history` holds only the **256 most recent** events. It is a summary for people; no decision reads it.
 - The full record is in the journal's append-only tables: `attempts()`, `deliveries()` and `observations()`, each in the order
