@@ -6,7 +6,8 @@ logging, stdout, or SDK instrumentation. Clients are private and lazily created.
 Every call is dispatched to the provider named by the role's model reference
 (``provider:model_id``; see ``app.providers.catalog``) with that provider's documented
 request profile, after input admission, credential checks, and a worst-case dollar
-reservation against the monthly spend ledger when the model is priced.
+reservation against the monthly spend ledger. A model without a verified, current price has no
+such bound and is refused (``UNPRICED_MODEL``): no client, no subprocess, no ledger row.
 """
 
 import asyncio
@@ -19,6 +20,7 @@ from app.contracts.models import (MODEL_INPUT_TOKEN_LIMIT, MODEL_OUTPUT_TOKEN_LI
                                   TaskReport, canonical_json, content_hash)
 from app.contracts.tokens import validate_model_input
 from app.providers import redact_text
+from app.providers.admission import UnpricedModel, price_for_role
 from app.providers.catalog import (UnknownProviderError, client_spec, parse_model_ref, provider_secrets,
                                    request_profile)
 from app.providers.spend import MonthlyCapExceeded, SpendLedger
@@ -130,7 +132,8 @@ class RuntimeProviderError(RuntimeError):
         self.code = code if code in {
             "PROVIDER_ERROR", "EMPTY_FINAL_RESPONSE", "INVALID_RESPONSE_SHAPE", "REQUEST_TIMEOUT",
             "HTTP_ERROR", "CONNECTION_ERROR", "LIVE_ACTION_REQUIRED", "INVALID_ROLE", "REQUEST_LIMIT",
-            "INVALID_INPUT", "INPUT_LIMIT", "SECRET_INPUT", "MONTHLY_CAP", "UNKNOWN_PROVIDER"} else "PROVIDER_ERROR"
+            "INVALID_INPUT", "INPUT_LIMIT", "SECRET_INPUT", "MONTHLY_CAP", "UNKNOWN_PROVIDER",
+            "UNPRICED_MODEL"} else "PROVIDER_ERROR"
         self.error_class = error_class if error_class in {
             "APIConnectionError", "APITimeoutError", "RateLimitError", "BadRequestError", "AuthenticationError",
             "PermissionDeniedError", "NotFoundError", "ConflictError", "UnprocessableEntityError",
@@ -218,20 +221,21 @@ class RuntimeProvider:
         if any(secret and secret in json.dumps(messages) for secret in secrets):
             raise RuntimeProviderError("Secret-bearing model input was rejected.", code="SECRET_INPUT")
         spec = client_spec(ref, self._settings)
-        rates = self._settings.model_rates_for_role(role)
-        bound = self._settings.per_call_dollar_bound_for_role(role)
-        charge_id = None
-        if bound is not None:
-            # A subscription call moves no money: the monthly ledger records it at zero with the API-equivalent
-            # bound in the note, while the campaign ledger still charges the equivalent cost (shadow pricing).
-            subscription = ref.provider == "claude-code"
-            try:
-                charge_id = self._spend_ledger().reserve(
-                    provider=ref.provider, model=ref.ref, role=role, bound_usd=0.0 if subscription else bound,
-                    cap_usd=self._settings.faultlab_monthly_dollar_cap,
-                    note=f"subscription; api-equivalent bound {bound:.6f}" if subscription else "")
-            except MonthlyCapExceeded as error:
-                raise RuntimeProviderError(str(error), code="MONTHLY_CAP") from None
+        try:
+            price = price_for_role(self._settings, role)
+        except UnpricedModel as error:
+            raise RuntimeProviderError(str(error), code="UNPRICED_MODEL") from None
+        rates, bound = price.rates, price.bound_usd
+        # A subscription call moves no money: the monthly ledger records it at zero with the API-equivalent
+        # bound in the note, while the campaign ledger still charges the equivalent cost (shadow pricing).
+        subscription = ref.provider == "claude-code"
+        try:
+            charge_id = self._spend_ledger().reserve(
+                provider=ref.provider, model=ref.ref, role=role, bound_usd=0.0 if subscription else bound,
+                cap_usd=self._settings.faultlab_monthly_dollar_cap,
+                note=f"subscription; api-equivalent bound {bound:.6f}" if subscription else "")
+        except MonthlyCapExceeded as error:
+            raise RuntimeProviderError(str(error), code="MONTHLY_CAP") from None
         if ref.provider == "claude-code":
             return await self._complete_via_claude_code(ref=ref, spec=spec, messages=messages, model=model, rates=rates,
                                                         charge_id=charge_id, max_output_tokens=max_output_tokens,
@@ -257,10 +261,9 @@ class RuntimeProvider:
             # Measured cost: the provider's own per-call figure when it reports one (OpenRouter), else the
             # response's token counts at the verified rates. None stays None: nothing is ever estimated.
             cost = _reported_cost(usage) if ref.provider == "openrouter" else None
-            if cost is None and rates is not None and input_tokens is not None and output_tokens is not None:
+            if cost is None and input_tokens is not None and output_tokens is not None:
                 cost = (input_tokens * rates[0] + output_tokens * rates[1]) / 1000000
-            if charge_id is not None:
-                self._spend_ledger().settle(charge_id, actual_usd=cost, input_tokens=input_tokens, output_tokens=output_tokens)
+            self._spend_ledger().settle(charge_id, actual_usd=cost, input_tokens=input_tokens, output_tokens=output_tokens)
             # This is usage from an actual response, not a fabricated actor answer.
             # Preserve it even if no final content survives the output-token cap.
             returned_usage = RuntimeGeneration(content="", model_id=model, input_tokens=input_tokens,
@@ -351,10 +354,9 @@ class RuntimeProvider:
         input_tokens = None if fresh is None else fresh + (count("cache_creation_input_tokens") or 0) + (count("cache_read_input_tokens") or 0)
         output_tokens = count("output_tokens")
         cost = None
-        if rates is not None and input_tokens is not None and output_tokens is not None:
+        if input_tokens is not None and output_tokens is not None:
             cost = (input_tokens * rates[0] + output_tokens * rates[1]) / 1000000
-        if charge_id is not None:
-            self._spend_ledger().settle(charge_id, actual_usd=0.0, input_tokens=input_tokens, output_tokens=output_tokens)
+        self._spend_ledger().settle(charge_id, actual_usd=0.0, input_tokens=input_tokens, output_tokens=output_tokens)
         returned = RuntimeGeneration(content="", model_id=model, input_tokens=input_tokens, output_tokens=output_tokens,
                                      cost_usd=cost, provider="claude-code", structured_output_enforced=False)
         if result.get("is_error") or result.get("subtype") not in (None, "success"):

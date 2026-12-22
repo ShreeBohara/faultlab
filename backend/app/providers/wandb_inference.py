@@ -1,10 +1,12 @@
 """W&B's documented OpenAI-compatible API, used only by the explicit CLI."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from app.config import Settings
 from app.providers import ProviderCheckError, redact_text
+from app.providers.admission import PaidCallRefused, check_paid_run
+from app.providers.spend import SpendLedger
 from app.providers.weave_tracing import quiet_sdk_output, trace_request
 
 BASE_URL = "https://api.inference.wandb.ai/v1"
@@ -72,10 +74,19 @@ def list_models(settings: Settings) -> list[str]:
 
 
 def generate_once(settings: Settings, *, max_output_tokens: int = MAX_OUTPUT_TOKENS) -> GenerationResult:
-    """Verify the model, then make one explicitly bounded traced generation."""
+    """Verify the model, then make one explicitly bounded traced generation.
+
+    This path does not use ``RuntimeProvider``, so it prices, reserves and settles its one call itself:
+    an unpriced model or a full month is refused before any client exists.
+    """
     if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= 2000:
         raise ProviderCheckError("The output-token limit must be an integer from 1 to 2000.")
     settings.require_wandb(require_model=True)
+    try:
+        admitted = check_paid_run(replace(settings, faultlab_actor_model=f"wandb:{settings.wandb_model}"), "actor")
+    except PaidCallRefused as error:
+        raise ProviderCheckError(str(error)) from None
+    rates = admitted.price.rates
     with quiet_sdk_output():
         try:
             with _client(settings) as client:
@@ -85,6 +96,9 @@ def generate_once(settings: Settings, *, max_output_tokens: int = MAX_OUTPUT_TOK
                     )
 
                 def request() -> str:
+                    ledger = SpendLedger(settings.spend_ledger_path)
+                    charge = ledger.reserve(provider="wandb", model=f"wandb:{settings.wandb_model}", role="actor",
+                                            bound_usd=admitted.price.bound_usd, cap_usd=admitted.cap_usd, note="smoke check")
                     completion = client.chat.completions.create(
                         model=settings.wandb_model,
                         messages=[{"role": "user", "content": CHECK_PROMPT}],
@@ -92,6 +106,11 @@ def generate_once(settings: Settings, *, max_output_tokens: int = MAX_OUTPUT_TOK
                         stream=False,
                         **model_request_options(settings.wandb_model),
                     )
+                    usage = getattr(completion, "usage", None)
+                    tokens = [getattr(usage, name, None) for name in ("prompt_tokens", "completion_tokens")]
+                    if all(type(count) is int and count >= 0 for count in tokens):
+                        ledger.settle(charge, actual_usd=(tokens[0] * rates[0] + tokens[1] * rates[1]) / 1_000_000,
+                                      input_tokens=tokens[0], output_tokens=tokens[1])
                     content = completion.choices[0].message.content
                     if not isinstance(content, str) or not content.strip():
                         raise ValueError("No text returned")

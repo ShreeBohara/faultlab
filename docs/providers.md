@@ -41,18 +41,27 @@ Two runs that sent different parameters never share an identity.
 
 ## Prices and the two dollar caps
 
-The lab never admits a paid call it cannot bound in dollars. Rates come from, in this order:
+The lab never sends a call it cannot bound in dollars, whoever asks: a campaign, a study, a `faultlab`
+command or a smoke check. Rates come from, in this order:
 
 1. the explicit `FAULTLAB_*_DOLLARS_PER_MILLION` settings earlier campaigns used (matched by model name);
 2. the dated pricing table `backend/app/providers/pricing.json` (or `FAULTLAB_PRICING_TABLE`).
 
 A table entry counts only when `verified` is `true` **and** `verified_on` is within 90 days
-(`FAULTLAB_ALLOW_STALE_PRICES=true` lifts the second rule). Figures copied from aggregators ship
+(`FAULTLAB_ALLOW_STALE_PRICES=true` lifts the second rule; it is the only exception, and it still needs a
+verified entry, so the call is still reserved and capped). Figures copied from aggregators ship
 as `verified: false` on purpose. To price a model: open the provider's official pricing page, check
 the two rates, set `verified` to `true` and write the date. `require_live()` names an unpriced role
 as `PRICING:<provider:model>`.
 
-Two caps apply to every priced call:
+A model with no usable price (no entry, not verified, too old, or an unreadable table) is **refused**:
+`RuntimeProvider` raises `RuntimeProviderError` with code `UNPRICED_MODEL` and a message that names the model
+and the reason, with the last usable day of a stale price. No client or subprocess starts, nothing is written
+to the ledger, and the refusal is never retried. The Claude Code channel is refused the same way when the
+`anthropic:` entry that shadow-prices it is unusable. A free local model needs an entry too: give it a
+verified rate of 0.
+
+Two caps apply to every call:
 
 * `FAULTLAB_DOLLAR_CAP` (at most 500): the campaign's own ceiling, as before.
 * `FAULTLAB_MONTHLY_DOLLAR_CAP`: a machine-wide ceiling for the calendar month, across every campaign,
@@ -71,8 +80,15 @@ the run) prints what admission would decide: the campaign hold (protected calls 
 the dearest role's per-call bound) against the campaign cap, the live configuration, and the month's
 committed total and room. Nothing is created, started or called; exit code 2 means the run would be refused.
 
-Unpriced models (no verified rate) reserve nothing and report `cost_usd` as unknown; campaigns refuse
-them at admission, smoke checks allow them.
+`faultlab study repair` and `faultlab study unseen` ask the same question before they create a store or a
+record (`check_paid_run` in `backend/app/providers/admission.py`): the credentials are present, `--model` is
+the model the settings would really call, it has a usable price, and the study's largest possible Actor cost
+(trials times `--dollars`) fits in what is left of the month. A refusal exits with code 2. For the Claude
+Agent SDK adapter and Mechanic, which run on the subscription, only the API-equivalent price is checked.
+
+What the monthly ledger does not see: sessions run through the Claude Agent SDK (the `claude-agent` adapter
+and the Claude Code Mechanic). They do not use `RuntimeProvider`, so they write no ledger row; their
+API-equivalent cost is in the trial and study records only.
 
 ## Checking a provider
 
@@ -85,10 +101,12 @@ python backend/check_provider.py check --provider openai --model gpt-5-mini --ge
 ```
 
 `--generate` sends one JSON smoke request through the production path (profile, admission, redaction,
-monthly reservation) and prints a report: the model id sent, the per-call bound, the pricing status,
+price check, monthly reservation) and prints a report: the model id sent, the per-call bound, the pricing status,
 tokens, measured cost, whether structured output was enforced, and whether the reply parsed as JSON.
 For `--provider wandb` pass `--confirm-entity` as the older `wandb` subcommand requires. Nothing is
-traced to Weave by `check`; `wandb --generate` keeps its verified trace.
+traced to Weave by `check`; `wandb --generate` keeps its verified trace, and is priced, reserved and settled
+in the same ledger. Neither command sends a generation to an unpriced model; to test credentials for a model
+you have not priced yet, use `--list-models`, which generates nothing.
 
 ## What is not done yet
 
@@ -100,7 +118,8 @@ traced to Weave by `check`; `wandb --generate` keeps its verified trace.
   Weave-verified evidence and ends INCOMPLETE on `WaitingEvidence` where none can be read, exactly as
   before. The legacy Learn, diagnosis and challenge loops still require Weave. The OpenTelemetry exporter
   of 1.11 is not written.
-* The pricing entries for OpenAI and Anthropic are unverified placeholders; verify them before use.
+* The pricing entries for OpenAI are unverified placeholders, so OpenAI models are refused until the owner
+  verifies them.
 * Provider-specific input-token counting is the generic byte bound for non-W&B models; the per-call
   token admission is therefore conservative, not exact. Concretely, `app/contracts/tokens.py` counts one
   token per byte for a model without a registered tokenizer, so a Claude model is refused

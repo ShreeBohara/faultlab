@@ -33,12 +33,16 @@ class PriceEntry:
     verified_on: date
     source: str
 
+    @property
+    def last_usable_day(self) -> date:
+        return self.verified_on + STALE_AFTER
+
     def usable(self, *, today: date, allow_stale: bool) -> bool:
         if not self.verified:
             return False
         if allow_stale:
             return True
-        return today - self.verified_on <= STALE_AFTER
+        return today <= self.last_usable_day
 
 
 def _entry(raw: dict) -> PriceEntry:
@@ -66,8 +70,8 @@ def load_table(path: Path | None = None) -> dict[str, PriceEntry]:
     table_path = Path(path) if path else DEFAULT_TABLE_PATH
     try:
         stamp = table_path.stat().st_mtime_ns
-    except OSError as error:
-        raise PricingTableError(f"Cannot read pricing table {table_path.name}: {error}") from None
+    except OSError as error:                 # the reason alone: str(error) would carry the full local path
+        raise PricingTableError(f"Cannot read pricing table {table_path.name}: {error.strerror or type(error).__name__}") from None
     return dict(_load_table_version(str(table_path), stamp))
 
 
@@ -76,7 +80,9 @@ def _load_table_version(table_path_text: str, stamp: int) -> dict[str, PriceEntr
     table_path = Path(table_path_text)
     try:
         document = json.loads(table_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
+    except OSError as error:
+        raise PricingTableError(f"Cannot read pricing table {table_path.name}: {error.strerror or type(error).__name__}") from None
+    except ValueError as error:
         raise PricingTableError(f"Cannot read pricing table {table_path.name}: {error}") from None
     if not isinstance(document, dict) or document.get("schema") != "faultlab-pricing-table/v1":
         raise PricingTableError("Pricing table schema must be faultlab-pricing-table/v1")
@@ -108,7 +114,8 @@ def describe(ref: str, *, path: Path | None = None, today: date | None = None, a
     if not entry.verified:
         return {"ref": ref, "status": "unverified", "reason": "entry is not marked verified", "source": entry.source}
     if not entry.usable(today=today or date.today(), allow_stale=allow_stale):
-        return {"ref": ref, "status": "stale", "reason": f"verified_on {entry.verified_on} is older than {STALE_AFTER.days} days",
+        return {"ref": ref, "status": "stale", "reason": f"verified_on {entry.verified_on} is older than {STALE_AFTER.days} days "
+                f"(last usable day {entry.last_usable_day})",
                 "source": entry.source}
     return {"ref": ref, "status": "priced", "input_per_million": entry.input_per_million,
             "output_per_million": entry.output_per_million, "verified_on": entry.verified_on.isoformat(),

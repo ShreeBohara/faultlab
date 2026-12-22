@@ -49,8 +49,8 @@ class Settings:
     faultlab_model_call_cap: int = 6000
     faultlab_token_cap: int = CAMPAIGN_TOKEN_LIMIT
     faultlab_dollar_cap: float = 100.0
-    # Negative rates mean unverified. Explicit short provider checks use
-    # require_wandb(); campaign admission additionally requires a priced bound.
+    # Negative rates mean unverified. Every call needs a priced bound, smoke checks
+    # included (app.providers.admission); require_wandb() checks credentials only.
     faultlab_input_dollars_per_million: float = -1.0
     faultlab_output_dollars_per_million: float = -1.0
     faultlab_pricing_model: str = ''
@@ -271,16 +271,25 @@ class Settings:
             explicit = self._explicit_rates_for_role(role)
             if explicit is not None:
                 return explicit
-            ref = self.model_ref_for_role(role)
-            table = Path(self.faultlab_pricing_table) if self.faultlab_pricing_table else None
-            if ref.provider == 'claude-code':
-                # Shadow pricing: a subscription call costs no money, but it is bounded, capped and recorded at the
-                # API price of the same model so holds, caps and read-outs keep their meaning (docs/providers.md).
-                return table_rates(f'anthropic:{ref.model_id}', path=table, allow_stale=self.faultlab_allow_stale_prices)
-            return table_rates(ref.ref, path=table, allow_stale=self.faultlab_allow_stale_prices)
+            return table_rates(self.pricing_ref_for_role(role), path=self.pricing_table_path,
+                               allow_stale=self.faultlab_allow_stale_prices)
         except (PricingTableError, ValueError):
             # UnknownProviderError and ConfigurationError are ValueErrors: an unpriceable role has no bound.
             return None
+
+    @property
+    def pricing_table_path(self) -> Path | None:
+        """The operator's own pricing table, or None for the shipped one."""
+        return Path(self.faultlab_pricing_table) if self.faultlab_pricing_table else None
+
+    def pricing_ref_for_role(self, role: str) -> str:
+        """The pricing-table entry that prices a role's model.
+
+        Shadow pricing: a subscription call costs no money, but it is bounded, capped and recorded at the
+        API price of the same model so holds, caps and read-outs keep their meaning (docs/providers.md).
+        """
+        ref = self.model_ref_for_role(role)
+        return f'anthropic:{ref.model_id}' if ref.provider == 'claude-code' else ref.ref
 
     def _explicit_rates_for_role(self, role: str) -> tuple[float, float] | None:
         """The FAULTLAB_*_DOLLARS_PER_MILLION selections of earlier campaigns, matched by canonical name."""
@@ -304,8 +313,11 @@ class Settings:
     def per_call_dollar_bound_for_role(self, role: str) -> float | None:
         """Worst-case dollars for one admitted call of this role, from its verified rates."""
         rates = self.model_rates_for_role(role)
-        if rates is None:
-            return None
+        return None if rates is None else self.call_dollar_bound(rates)
+
+    @staticmethod
+    def call_dollar_bound(rates: tuple[float, float]) -> float:
+        """Worst-case dollars for one call at these rates: the full input and output token limits."""
         caps = CampaignBudget()
         return (caps.input_tokens_per_call * rates[0] + caps.output_tokens_per_call * rates[1]) / 1000000
 

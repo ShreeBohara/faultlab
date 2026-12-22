@@ -69,7 +69,9 @@ def test_provider_sends_the_native_schema_and_returns_the_answer_unrepaired():
     async def create(**kwargs):
         calls.append(kwargs)
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=original))], usage=None)
-    settings = Settings(wandb_api_key="fixture-key", wandb_entity="fixture", wandb_project="project", wandb_model="deepseek-ai/DeepSeek-V3.1")
+    settings = Settings(wandb_api_key="fixture-key", wandb_entity="fixture", wandb_project="project", wandb_model="deepseek-ai/DeepSeek-V3.1",
+                        faultlab_pricing_model="deepseek-ai/DeepSeek-V3.1", faultlab_pricing_verified=True,
+                        faultlab_input_dollars_per_million=0.55, faultlab_output_dollars_per_million=1.65)
     provider = RuntimeProvider(settings, live_authorized=True,
         client_factory=lambda **_: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
     messages = [{"role": "user", "content": "Final turn."}]

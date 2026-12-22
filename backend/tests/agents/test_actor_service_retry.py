@@ -61,7 +61,8 @@ def setup(tmp_path, monkeypatch, responses, *, calls=16, tokens=544000, dollars=
         client_options.append(kwargs)
         return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     provider=RuntimeProvider(Settings(wandb_api_key='fixture-key',wandb_entity='fixture',
-        wandb_project='project',wandb_model=MODEL),live_authorized=True,client_factory=factory)
+        wandb_project='project',wandb_model=MODEL,faultlab_pricing_model=MODEL,faultlab_pricing_verified=True,
+        faultlab_input_dollars_per_million=.55,faultlab_output_dollars_per_million=1.65),live_authorized=True,client_factory=factory)
     context=SimpleNamespace(broker=broker,provider=provider,
         interpreter=PolicyInterpreter(RecoveryPolicy(parent_version='policy-v0',rules=[]),broker),
         metadata={'model_id':MODEL,'episode_id':'episode-test','campaign_id':'campaign-test'})

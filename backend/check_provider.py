@@ -1,8 +1,9 @@
 """Opt-in checks. No provider is contacted by app startup, health, or tests.
 
 ``check`` (Phase 0.5) exercises any provider through the production request path: the same
-request profile, admission, credential check, redaction and monthly spend reservation that a
-campaign call gets, for one bounded request. The older ``wandb`` subcommand keeps its traced
+request profile, admission, credential check, redaction, price check and monthly spend reservation
+that a campaign call gets, for one bounded request. An unpriced model is refused here too;
+``--list-models`` tests credentials without a paid call. The older ``wandb`` subcommand keeps its traced
 Weave generation; ``check`` traces nothing.
 """
 
@@ -55,9 +56,8 @@ def provider_check(settings: Settings, *, provider: str, model: str, list_only: 
             raise ProviderCheckError("Unexpected model-list response")
         return {"provider": provider, "model": ref.ref, "mode": "list_models", "model_ids": ids, "generation_requests": 0}
     smoke = replace(settings, faultlab_actor_model=ref.ref)
-    table = Path(settings.faultlab_pricing_table) if settings.faultlab_pricing_table else None
     try:
-        pricing = describe(ref.ref, path=table, allow_stale=settings.faultlab_allow_stale_prices)
+        pricing = describe(smoke.pricing_ref_for_role("actor"), path=smoke.pricing_table_path, allow_stale=settings.faultlab_allow_stale_prices)
     except PricingTableError as error:
         pricing = {"ref": ref.ref, "status": "error", "reason": str(error)}
 
@@ -69,6 +69,8 @@ def provider_check(settings: Settings, *, provider: str, model: str, list_only: 
         try:
             generation = asyncio.run(run())
         except RuntimeProviderError as error:
+            if error.code in ("UNPRICED_MODEL", "MONTHLY_CAP"):
+                raise ProviderCheckError(str(error)) from None      # refused by the lab itself; the reason is safe to show
             raise ProviderCheckError(f"{provider} check failed: {json.dumps(error.diagnostics, sort_keys=True)}; "
                                      "no retries were made.") from None
     try:
