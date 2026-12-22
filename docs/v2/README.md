@@ -12,15 +12,17 @@ store readable. This page lists the pieces that exist, each with its evidence.
 | Trial envelope and the legacy projection | `faultlab/evidence` | `EVIDENCE.md` | 6,667 of 6,667 archived episodes project |
 | World kernel and the orders pack | `faultlab/env/kernel`, `faultlab/packs/orders` | `KERNEL.md` | the 20 simulator tests pass against it; a foreign pack runs on it |
 | Task-pack interface, registry and `packs` command | `faultlab/packs` | `PACKS.md` | orders parity with the legacy manifest, hooks, tools, report schema and checker digest (tests) |
-| Typed trial store, scheduler, worker, session, kernel transport | `faultlab/lab` | `LAB.md` | all six orders scenarios run to sealed envelopes on the kernel through effectsafe (tests) |
+| Typed trial store, scheduler, worker, session, kernel transport | `faultlab/lab` | `LAB.md` | all six orders scenarios run to sealed envelopes on the kernel through effectsafe; a batch that skipped a planned trial is never clean (tests) |
 | Legacy orders referee behind the v2 `Referee` protocol | `faultlab/referee/legacy.py` | `LAB.md` | C1 to C8 pass on every scenario for the scripted agent; a false success claim is a violation (tests) |
 | Adapter interface, the deterministic reference adapter, registry, `run` command | `faultlab/adapters`, `faultlab/lab/cli.py` | `ADAPTERS.md` | the reference adapter passes C1 to C8 on every scenario; `faultlab run` to sealed envelopes (tests) |
 | Model Actor adapter: the legacy prompt loop on the session, comparable with the screens | `faultlab/adapters/model_actor.py` | `ADAPTERS.md` | a scripted model passes C1 to C8 with decoded citations; invalid answers, retries and losses behave as the legacy Actor (tests) |
 | pytest plugin and the CI smoke job | `faultlab/testing/plugin.py`, `.github/workflows/ci.yml` | `TESTING.md` | a clean run passes, a lying agent fails with every problem listed (tests); CI runs the offline batch |
-| Test triage measurement (where the suite's time goes) | `docs/v2/TEST_TRIAGE.md` | `TEST_TRIAGE.md` | per-file durations of `tests/lab`; the slow tier named for a `slow` marker (rest of 1.10) |
+| Test pieces and CI jobs: a core suite, five slow parts, September bookings, `scripts/tests`, install checks | `scripts/test.sh`, `.github/workflows/ci.yml` | `TEST_TRIAGE.md` | a test checks that no backend test falls between the pieces; the new workflow has not run on GitHub yet |
 | Replay: recorded inputs in a fresh world, divergence stop, cut points | `faultlab/lab/replay.py` | `EVIDENCE.md` | a replay reproduces the recorded run; a different world stops at the first divergence (tests) |
 | Belief-versus-effect oracle v1 | `faultlab/referee/oracle` | `ORACLE.md` | 144 of 144 agreement with recorded C5/C6 on the Claude screen |
-| effectsafe 0.1 alpha | `effectsafe/` | `EFFECTSAFE.md` | the non-idempotent create, same-bytes resend and no-decay tests |
+| effectsafe 0.1 alpha | `effectsafe/` | `EFFECTSAFE.md` | the non-idempotent create, same-bytes resend and no-decay tests; tests for long operations, declared success words, expired keys, failed writes and threads |
+| Your own agent: one Python function on both tasks, from Python only | `faultlab/agents` | [release plan](../ADR_RELEASE_0_1_2026-12-21.md) | plain functions match the built-in agents on all 14 cases, and faulty ones are caught (tests) |
+| Two installable packages, alpha, not published | `pyproject.toml`, `effectsafe/pyproject.toml`, `packaging/` | [packaging](../../packaging/README.md) | `scripts/check_install.sh` scores both tasks from the wheels; passed on a Mac with Python 3.12 and 3.13 |
 | Providers beyond W&B, verified prices, monthly ledger | `backend/app/providers` | `../providers.md` | live smoke and the four-model screen |
 | First multi-provider data | runs folder | `../CLAUDE_ACTOR_SCREEN_2026-10-11.md` | 72 live episodes, four models |
 | Study archive and the dashboard's Study results page | `faultlab/research/archive.py`, `backend/app/studies.py`, `frontend/src/components/StudiesScreen.tsx` | `UNSEEN_STUDY.md` | every committed study reads with its declaration verified; sealed files are never served (tests) |
@@ -30,8 +32,8 @@ store readable. This page lists the pieces that exist, each with its evidence.
 | Repair studies on orders (development cases) | `faultlab/research` | `REPAIR_STUDY.md` | seven committed records: four REPAIRED, three NO_CHANGE |
 | Unseen-case studies and comparisons on orders | `faultlab/research` | `UNSEEN_STUDY.md` | 11 committed records: 4 TRANSFERRED, 7 NOT_TRANSFERRED. No rule is an active policy |
 
-Tests for the new packages live in `backend/tests/v2` and run with the core suite
-(`./scripts/test.sh backend`).
+Tests for the new packages live in `backend/tests/v2`. `./scripts/test.sh core` runs all but four slow files of
+them, `./scripts/test.sh backend` runs them all (`TEST_TRIAGE.md`).
 
 ## Run it offline
 
@@ -54,19 +56,19 @@ adapters, a rule policy and the Claude Code Mechanic (`REPAIR_STUDY.md`).
 
 ## Not there yet
 
-**For the first release (0.1):** installing the engine, plugging in your own agent, scoring by default, a readable report
-and a guide. The plan is [ADR_RELEASE_0_1_2026-12-21.md](../ADR_RELEASE_0_1_2026-12-21.md).
+**For the first release (0.1):** a command for your own agent, scoring by default, a readable report,
+fingerprints that cover all code, a guide, and the published packages. The plan is [ADR_RELEASE_0_1_2026-12-21.md](../ADR_RELEASE_0_1_2026-12-21.md).
 
 **The rest of Stage 1:**
 
-- The orders checks still live in the legacy backend (the rest of 1.3). The pack pins their digest, and a run without a
+- The orders checks still live in the legacy backend (the rest of 1.3); an install carries exact copies. The pack pins their digest, and a run without a
   referee leaves the task outcome pending.
 - An HTTP transport for the worker (the rest of 1.5).
 - The native and local agents (the rest of 1.6). They exist only in the legacy app. The model-backed adapters exist
   (`model-actor`, `pack-actor`, `claude-agent`), but they need the legacy backend's settings and prices.
 - The rest of the CLI and a reusable CI action (1.7).
 - The rest of the oracle: free-text extraction and calibration.
-- The rest of test triage: a core suite under five minutes.
+- The rest of test triage: GitHub must confirm that the core suite takes under five minutes.
 - Exporters with Weave optional (1.11), and docs v2 (1.12).
 
 **Known defects** are listed, with what blocks 0.1, in section 6 of the release plan. The legacy loop still runs the older
