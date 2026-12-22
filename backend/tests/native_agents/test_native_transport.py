@@ -60,15 +60,19 @@ def assert_reaped(record):
     ("def build_agent(model,tools):\n    while True:\n        pass", "NATIVE_AGENT_TIMEOUT"),
 ])
 async def test_native_child_protocol_failures_cannot_pass(tmp_path, monkeypatch, suffix, code):
-    if code != "NATIVE_AGENT_TIMEOUT":
-        # These children fail by themselves, however long a busy machine takes to start them, so no clock may answer
-        # first (a 1.5 s limit did, 2026-12-21). Everything else about the bounded wait, stderr limit included, is real.
-        bounded = NativeAgentProvider._bounded
-        monkeypatch.setattr(NativeAgentProvider, "_bounded",
-                            lambda self, awaitable, timeout: bounded(self, awaitable, None))
+    # All but the last child fail by themselves, however long a busy machine takes to start them, so no clock may answer
+    # first (a 1.5 s limit did, 2026-12-21). What the product asks for is recorded, and must be the turn limit it was given.
+    # Everything else about the bounded wait, stderr limit included, is real.
+    asked, bounded = [], NativeAgentProvider._bounded
+
+    def watched(self, awaitable, timeout):
+        asked.append(timeout)
+        return bounded(self, awaitable, timeout if code == "NATIVE_AGENT_TIMEOUT" else None)
+    monkeypatch.setattr(NativeAgentProvider, "_bounded", watched)
     source = authored(tmp_path / "outside-agent.py", suffix)
     result = await asyncio.wait_for(run_native_agent(tmp_path / "output", source, healthy=True,
                                                     turn_timeout_seconds=1.5), timeout=HANG_GUARD_SECONDS)
+    assert asked and set(asked) == {1.5}
     assert result["status"] == "INCOMPLETE" and result["complete"] is False
     assert result["model_double_calls"] == 0
     trial, = result["trials"]
