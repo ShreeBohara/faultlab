@@ -21,12 +21,17 @@ export UV_PYTHON_DOWNLOADS=never UV_NO_CONFIG=1
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/faultlab-install.XXXXXX")"
 WORK="$(cd -- "$WORK" && pwd -P)"
+# The bash 3.2 of macOS ends with 0 when an unset variable stops a script that has an EXIT trap, and the trap sees 0 too.
+# So only a run that reached the last line may end with 0.
+finished=""
 cleanup() {
-  local running
+  local status=$? running
   running="$(jobs -p)"
   # shellcheck disable=SC2086
   [[ -z "$running" ]] || { kill $running 2>/dev/null || true; wait $running 2>/dev/null || true; }
   rm -rf -- "$WORK"
+  [[ -n "$finished" || $status -ne 0 ]] || status=1
+  exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -106,3 +111,4 @@ PYTHON
 done
 
 printf '\nInstall check passed on Python %s in %s s.\n' "${VERSIONS[*]}" "$SECONDS"
+finished=1

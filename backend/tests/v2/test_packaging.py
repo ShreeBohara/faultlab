@@ -323,3 +323,23 @@ def test_only_a_clean_commit_is_built_and_only_its_files(tmp_path):
     (repository / "LICENSE").write_text("changed\n")
     assert build().returncode == 2
     assert not list(tmp_path.glob("faultlab-build.*"))
+
+
+@pytest.mark.parametrize("script", ["packaging/build.sh", "scripts/check_install.sh"])
+def test_a_script_stopped_by_an_unset_variable_never_ends_with_0(tmp_path, script):
+    """The bash 3.2 of macOS says 0 there once an EXIT trap is set, and a release check that checked nothing would look passed."""
+    repository, tools, temporary = (tmp_path / name for name in ("repository", "tools", "tmp"))
+    source, mark = (ROOT / script).read_text(), "trap 'exit 130' INT TERM\n"
+    assert source.count(mark) == 1
+    for folder in ((repository / script).parent, tools, temporary):
+        folder.mkdir(parents=True)
+    (repository / script).write_text(source.replace(mark, mark + 'echo "$TYPO"\n'))
+    (tools / "uv").write_text("#!/bin/sh\n")
+    (tools / "uv").chmod(0o755)
+    _git(repository, "init", "-q")
+    _git(repository, "add", "-A")
+    _git(repository, "commit", "-qm", "all")
+    done = subprocess.run(["/bin/bash", script], cwd=repository, capture_output=True, text=True,
+                          env={"PATH": f"{tools}:/usr/bin:/bin", "HOME": str(tmp_path), "TMPDIR": str(temporary)})
+    assert done.returncode != 0 and "TYPO: unbound variable" in done.stderr
+    assert not list(temporary.iterdir())

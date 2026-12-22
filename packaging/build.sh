@@ -21,7 +21,16 @@ fi
 COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
 
 SOURCE="$(mktemp -d "${TMPDIR:-/tmp}/faultlab-build.XXXXXX")"
-trap 'rm -rf -- "$SOURCE"' EXIT
+# The bash 3.2 of macOS ends with 0 when an unset variable stops a script that has an EXIT trap, and the trap sees 0 too.
+# So only a run that reached the last line may end with 0.
+finished=""
+cleanup() {
+  local status=$?
+  rm -rf -- "$SOURCE"
+  [[ -n "$finished" || $status -ne 0 ]] || status=1
+  exit "$status"
+}
+trap cleanup EXIT
 trap 'exit 130' INT TERM
 # Only what a build reads. The rest of the repository, saved evidence included, is never copied.
 git -C "$ROOT" archive --format=tar "$COMMIT" -- .gitignore LICENSE pyproject.toml packaging faultlab effectsafe taskpacks \
@@ -32,3 +41,4 @@ OUT="$(cd -- "$OUT" && pwd)"
 printf 'Building commit %s\n' "$COMMIT"
 uv build --no-config --out-dir "$OUT" "$SOURCE/effectsafe"
 uv build --no-config --out-dir "$OUT" "$SOURCE"
+finished=1
