@@ -50,7 +50,8 @@ readable.
   - On the rejected cases of those 11 records, the wrong label appeared in 512 of 840 trials without the rule and in 0 of
     840 with it. **The zero is by construction:** the rule blocks a report that carries that label.
   - The better sign is correct refusals: from 125 to 634 of 840. The rest did not become correct: with the rule, 179 trials
-    still reported the upgrade unresolved and 25 ended with no report (195 and 8 without it).
+    still reported the upgrade unresolved, 25 ended with no report, and 2 broke C8 by using nine model calls, one over its
+    limit, after the rule blocked a report (195, 8 and 0 without it).
   - Nine records used Haiku 5.5 and two Sonnet 5.5, all on this one task and one kind of mistake. Nothing shows a wider effect.
 - **Results on bookings:** screen 3 (Haiku 5.5, 16 newly drawn cases, $0.12) found the first *repeated* mistakes: hk-s3-5
   failed H3 in 3 of 3 trials, and hk-s3-16 failed H5 in 2 of 3. It also found repeated give-ups on three cases. No repair
