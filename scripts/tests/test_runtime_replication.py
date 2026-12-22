@@ -1,6 +1,7 @@
 """Offline admission/integrity checks for the new descriptive runner; no providers."""
 import asyncio
 from dataclasses import replace
+from datetime import date, timedelta
 import importlib.util
 import json
 from pathlib import Path
@@ -30,6 +31,22 @@ def priced():
         faultlab_dollar_cap=20)
 
 
+def checked_on(model):
+    """The day on which the price table's entry for this model was checked."""
+    from app.providers.pricing import load_table
+    return load_table()[f'wandb:{model}'].verified_on
+
+
+def read_prices_on(monkeypatch, day):
+    """Settings without a usable price fall back on the price table, whose entries count for a limited time. Tests say on
+    which day the table is read, so that no result depends on the calendar."""
+    class Day(date):
+        @classmethod
+        def today(cls):
+            return day
+    monkeypatch.setattr('app.providers.pricing.date', Day)
+
+
 def test_exact_actor_only_worst_case_is_672_requests_and_140448_dollars(tmp_path):
     settings = runner.settings_for_run(priced(), tmp_path, 20)
     assert runner.check_settings(settings) == pytest.approx(.0209)
@@ -47,9 +64,25 @@ def test_exact_actor_only_worst_case_is_672_requests_and_140448_dollars(tmp_path
     {'faultlab_dollar_cap': 14.0},
     {'faultlab_simulator_url': 'http://127.0.0.1:9999'},
 ])
-def test_unpriced_mismatched_or_underfunded_run_is_refused(change):
+def test_unpriced_mismatched_or_underfunded_run_is_refused(monkeypatch, change):
+    from app.providers.pricing import STALE_AFTER
+    last_checked = max(checked_on(runner.ACTOR), checked_on(runner.REASONER))
+    read_prices_on(monkeypatch, last_checked + STALE_AFTER + timedelta(days=1))    # the table's prices are too old
     with pytest.raises(runner.Refusal):
         runner.check_settings(replace(priced(), **change))
+
+
+@pytest.mark.parametrize(('role', 'change'), [
+    ('actor', {'faultlab_pricing_verified': False}), ('actor', {'faultlab_pricing_model': 'other'}),
+    ('explorer', {'faultlab_reasoning_pricing_verified': False}),
+    ('actor', {'faultlab_input_dollars_per_million': float('nan')}),
+])
+def test_a_price_missing_from_the_settings_comes_from_the_table_while_it_is_valid(monkeypatch, role, change):
+    read_prices_on(monkeypatch, checked_on({'actor': runner.ACTOR, 'explorer': runner.REASONER}[role]))
+    settings = replace(priced(), **change)
+    assert settings.model_rates_for_role('actor') == (.55, 1.65)
+    assert settings.model_rates_for_role('explorer') == settings.model_rates_for_role('mechanic') == (1.31, 3.96)
+    assert runner.check_settings(settings) == pytest.approx(.0209)
 
 
 @pytest.mark.parametrize('dollars', [0, -1, 21, float('nan'), float('inf')])
