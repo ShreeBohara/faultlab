@@ -488,10 +488,30 @@ def test_a_credential_in_the_agents_error_is_not_sealed(lab, monkeypatch, messag
 def test_a_credential_is_recognised_by_its_shape_and_plain_words_stay():
     from faultlab.lab.session import without_secrets
     for text in ("https://u:hunter2@host/x", "https://host/x?sig=hunter2", "Bearer hunter2hunter2", "db_password: hunter2", "TOKEN='hunter2 x'",
-                 "gh" + "p_hunter2" + "0" * 20, "ey" + "Jhunter2.abc.def"):
+                 "https://u:a/hunter2@host/x", "https://u:a@hunter2@host/x", "Authorization: Token hunter2", "Authorization: ApiKey hunter2",
+                 "{'Authorization': 'Digest user=a, response=hunter2'}", "Cookie: a=1; session=hunter2; b=2", "Set-Cookie: id=hunter2; Path=/",
+                 "pwd=hunter2", "DB_PASS=hunter2", "gh" + "p_hunter2" + "0" * 20, "ey" + "Jhunter2.abc.def"):
         assert "hunter2" not in without_secrets(text), text
-    for text in ("KeyError: 'price'", "list index out of range", "No answer from https://host/path after 3 tries", "task failed at line 12"):
+    for text in ("KeyError: 'price'", "list index out of range", "No answer from https://host/path after 3 tries", "task failed at line 12",
+                 "TokenLimitError: 3 of 2", "bypass: off"):
         assert without_secrets(text) == text
+
+
+@pytest.mark.parametrize("name,value,secret", [
+    ("DB_PASS", "hunter2", "hunter2"), ("DB_PWD", "hunter2", "hunter2"), ("REGISTRY_AUTH", "hunter2", "hunter2"), ("GITHUB_PAT", "hunter2", "hunter2"),
+    ("SENTRY_DSN", "hunter2", "hunter2"), ("AZURE_CONNECTION_STRING", "hunter2", "hunter2"), ("SSH_PASSPHRASE", "hunter2", "hunter2"),
+    ("DATABASE_URL", "postgres://app:hunter2@db/x", "hunter2"), ("DATABASE_URL", "postgres://app:hunt%40er2@db/x", "hunt@er2"),
+])
+def test_a_secret_from_the_environment_is_recognised_without_a_label(monkeypatch, name, value, secret):
+    from faultlab.lab.session import without_secrets
+    monkeypatch.setenv(name, value)
+    assert without_secrets(f"login failed for {secret} today") == "login failed for [removed] today"
+
+
+def test_the_current_folder_is_not_taken_for_a_password(monkeypatch):
+    from faultlab.lab.session import without_secrets
+    monkeypatch.setenv("PWD", "/work/project")
+    assert without_secrets("no file in /work/project") == "no file in /work/project"
 
 
 def test_a_stop_still_stops_the_batch(tmp_path):

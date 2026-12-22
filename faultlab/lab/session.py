@@ -16,6 +16,7 @@ import json
 import os
 import re
 from typing import Any, Literal
+from urllib.parse import unquote
 
 from pydantic import Field, JsonValue, ValidationError
 
@@ -411,11 +412,15 @@ def plain_text(value: Any, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 3] + "..."
 
 
-_SECRET_NAME = r"[\w-]{0,40}(?:key|token|secret|passw(?:or)?d|credential|authorization|cookie|signature)s?(?:[_-][\w-]{0,40})?"
+_SECRET_NAME = r"[\w-]{0,40}(?:key|token|secret|passw(?:or)?d|passphrase|(?<![a-z])pass|pwd|credential|authorization|cookie|signature)s?(?:[_-][\w-]{0,40})?"
+# Environment variables are matched more widely: here a false hit only hides a word. PWD and OLDPWD are folders.
+_SECRET_VARIABLE = re.compile(rf"(?i)(?!(?:OLD)?PWD\Z)(?:{_SECRET_NAME}|(?:.*[_-])?(?:auth|pat|dsn|conn(?:ection)?_?str(?:ing)?)(?:[_-].*)?)")
+_URL_PASSWORD = re.compile(r"[a-zA-Z][\w+.-]*://[^:/@\s]*:([^\s]+)@")
 _SECRETS = (
     (re.compile(r"-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*-----|\Z)", re.S), "[removed]"),
-    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@]+@"), r"\1[removed]@"),                       # a user and password in a URL
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s'\"<>]*@"), r"\1[removed]@"),       # a user and password in a URL, up to its last @
     (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s?#'\"<>]*)[?#][^\s'\"<>]*"), r"\1?[removed]"),        # its query, where signed links keep keys
+    (re.compile(r"(?i)((?:proxy-)?authorization|(?:set-)?cookie)(['\"]?\s*[:=]\s*)[^\r\n]*"), r"\1\2[removed]"),   # a header, to the line's end
     (re.compile(r"(?i)\b(bearer|basic)\s+[\w.~+/=-]{6,}"), r"\1 [removed]"),
     (re.compile(rf"(?i)({_SECRET_NAME}['\"]?\s*[:=]\s*)(?:'[^']*'|\"[^\"]*\"|(?!bearer |basic )[^\s,;)}}\]]+)"), r"\1[removed]"),
     (re.compile(r"\b(?:sk|pk|rk|gh[pousr]|github_pat|glpat|hf|xox[a-z]|AIza|AKIA|ASIA)[-_]?[\w*.-]{12,}"), "[removed]"),
@@ -429,7 +434,13 @@ def without_secrets(text: Any) -> str:
     A safety net, not a guarantee: a secret of an unknown shape that the agent did not read from such a variable stays.
     """
     text = plain_text(text, 5000)
-    values = {value for name, value in os.environ.items() if len(value) >= 8 and re.fullmatch(_SECRET_NAME, name, re.I)}
+    values = set()
+    for name, value in os.environ.items():
+        if len(value) >= 6 and _SECRET_VARIABLE.fullmatch(name):
+            values.add(value)
+        password = _URL_PASSWORD.match(value)          # such as DATABASE_URL, whatever the variable is called
+        if password and len(password[1]) >= 4:
+            values |= {password[1], unquote(password[1])}
     for value in sorted(values, key=len, reverse=True):
         text = text.replace(value, "[removed]")
     for pattern, replacement in _SECRETS:
