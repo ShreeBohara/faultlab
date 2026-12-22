@@ -12,12 +12,13 @@ import weakref
 
 from faultlab.adapters.base import AdapterSpec, BaseAdapter
 from faultlab.agents.briefs import BRIEFS
-from faultlab.agents.runner import PATIENCE_SECONDS, Job, Runner, Runners
+from faultlab.agents.runner import TASKS_STOPPED, Job, Runner, Runners
 from faultlab.agents.task import MAX_REFUSED_CALLS, STALE_TOOL, TRIAL, Bridge, Task, TrialOver, agent_error, limits_for
 from faultlab.core import content_hash, tree_digest
 from faultlab.lab.session import AgentError, ProtocolError, TrialSession, recordable
 
 MODEL_NOT_DECLARED = "not declared"
+SWEEP_SECONDS, ASK_AGAIN_SECONDS = 0.1, 5.0         # after a cut-off: how often to look for its tasks, and to ask one again
 _LABEL = re.compile(r"obs-([1-9][0-9]{0,3})\Z")
 
 
@@ -55,19 +56,20 @@ class FunctionAgent(BaseAdapter):
         limits = limits_for(session, brief)
         bridge = Bridge(session, brief, limits)
         run = _Run(self.function, Task(brief, session.intent, limits, bridge), bridge)
-        job = Job(run.work)
+        job, cut_off = Job(run.work), True             # cut off: ended by the lab, not by the agent
         try:
-            replaced = await self._runners.start(job, min(PATIENCE_SECONDS, (session.caps.wall_seconds or 60) / 10))
-            if replaced is not None:
-                session.runner_replaced(replaced)
+            for note in await self._runners.start(job, (session.caps.wall_seconds or 60) / 10):
+                session.earlier_tasks_stopped(note) if note == TASKS_STOPPED else session.runner_replaced(note)
             report, problem = await bridge.ended
+            cut_off = False
         except AgentError as error:
+            cut_off = bridge.used_old_tool
             session.agent_failed(error)
             raise
         finally:
             bridge.close("The trial has ended")
-            run.cancel()
-            self._runners.finished(job)
+            run.stop(cut_off)
+            self._runners.finished(job, cut_off)
         session.submit(_with_evidence_ids(report, session) if brief.cites_evidence_ids else report, problem)
 
 
@@ -80,18 +82,44 @@ class _Run:
         self.context.run(TRIAL.set, bridge)
         self.agent_loop: asyncio.AbstractEventLoop | None = None
         self.agent_task: asyncio.Task | None = None
+        self.runner: Runner | None = None
+        self._asked: dict[asyncio.Task, float] = {}    # when each task of a trial that was cut off was last asked to stop
+        self._next_sweep: asyncio.TimerHandle | None = None
 
-    def cancel(self) -> None:
+    def stop(self, cut_off: bool) -> None:
         """Ask an async agent to stop. A plain function cannot be asked; its next tool call raises ``TrialOver``.
 
-        Only the agent itself is stopped. Tasks it left on the loop may belong to a client it keeps, so they run on; the
-        ``Bridge`` refuses whatever they try in a trial that is not theirs.
+        When the agent ended by itself, tasks it left on the loop may belong to a client it keeps, so they run on; the ``Bridge``
+        refuses whatever they try in a trial that is not theirs. When the lab cut the trial off, they must not go on using a
+        model unseen, so every task started in this trial is stopped too. Those of earlier trials are not touched.
         """
         if self.agent_loop is not None and self.agent_task is not None:
             try:
-                self.agent_loop.call_soon_threadsafe(self.agent_task.cancel)
+                self.agent_loop.call_soon_threadsafe(self._cut_off if cut_off else self.agent_task.cancel)
             except RuntimeError:                       # its loop has closed: it is already done
                 pass
+
+    def _cut_off(self) -> None:
+        """On the agent's loop: first the agent, which stops what it waits for itself; then whatever is still there."""
+        self._asked[self.agent_task] = self.agent_loop.time()
+        self.agent_task.cancel()
+        self.agent_task.add_done_callback(lambda _: self._sweep())
+        self._next_sweep = self.agent_loop.call_later(SWEEP_SECONDS * 5, self._sweep)          # the agent may not listen
+
+    def _sweep(self) -> None:
+        """Stop this trial's tasks, and look again until none is left: one may start others, or not listen the first time."""
+        self._next_sweep.cancel()
+        now = self.agent_loop.time()
+        left = [task for task in asyncio.all_tasks(self.agent_loop) if task.get_context().get(TRIAL) is self.bridge]
+        if any(task is not self.agent_task for task in left):
+            self.runner.note(TASKS_STOPPED)
+        self._asked = {task: self._asked.get(task, float("-inf")) for task in left}
+        for task, asked in self._asked.items():
+            if now - asked > ASK_AGAIN_SECONDS:        # not at every look, so that a task can clean up
+                self._asked[task] = now
+                task.cancel()
+        if left:
+            self._next_sweep = self.agent_loop.call_later(SWEEP_SECONDS, self._sweep)
 
     @staticmethod
     def _failure(error: BaseException) -> AgentError:
@@ -103,6 +131,7 @@ class _Run:
         return agent_error(error, STALE_TOOL if isinstance(inner, TrialOver) else None)
 
     def work(self, runner: Runner) -> None:
+        self.runner = runner
         try:
             result = self.context.run(self.function, self.task)     # no loop is running here: a plain function may start its own
             if inspect.isawaitable(result):

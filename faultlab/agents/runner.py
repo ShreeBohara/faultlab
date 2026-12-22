@@ -2,7 +2,8 @@
 
 A client, a lock or a database connection that an agent makes once belongs to the event loop or the thread it was made in, so
 every trial of one loaded agent runs in the same thread, on the same loop. The loop also runs between trials, for a client's own
-background work. A trial that does not come back leaves its runner stuck; the next trial then gets a new one and is told so.
+background work. A trial that does not come back leaves its runner stuck; the next trial then gets a new one. That trial and
+every later one is told so, because what the agent kept from before stays lost.
 """
 
 from __future__ import annotations
@@ -11,11 +12,13 @@ import asyncio
 import threading
 from typing import Callable
 
-PATIENCE_SECONDS = 0.5          # how long a trial waits for the one before it to stop; the wait counts as its own time
+PATIENCE_SECONDS = 0.5          # how long a trial waits for one before it that was cut off; the wait counts as its own time
+WAKING_SECONDS = 2.0            # the same after an agent that came back by itself: only a very busy machine needs more than a moment
 CLOSING_SECONDS = 5.0           # how long a runner that ends waits for the tasks it stops
-STUCK = "the previous trial of this agent was still running"
-STOPPED = "the previous trial stopped the agent's event loop"
+STUCK = "an earlier trial of this agent was still running"
+STOPPED = "an earlier trial stopped the agent's event loop"
 OVERLAP = "another trial of this agent was running at the same time"
+TASKS_STOPPED = "an earlier trial of this agent was cut off, and the tasks it had started were stopped"
 
 
 class Job:
@@ -55,12 +58,17 @@ class Job:
 class Runner:
     """A daemon thread with an event loop: one that never comes back is left behind and cannot hold up the exit."""
 
-    def __init__(self):
+    def __init__(self, *notes: str):
+        self.notes = list(notes)                       # what every trial in this runner has to know
         self.loop = asyncio.new_event_loop()
         self.loop.set_exception_handler(_report_problem)
         self.broken = False                            # its loop was stopped in the middle of a trial
         self._inbox: asyncio.Queue = asyncio.Queue()
         threading.Thread(target=self._main, name="faultlab-agent", daemon=True).start()
+
+    def note(self, text: str) -> None:
+        if text not in self.notes:
+            self.notes.append(text)
 
     def submit(self, job: Job | None) -> None:
         try:
@@ -117,45 +125,48 @@ class Runners:
 
     def __init__(self):
         self._lock, self._kept, self._in_use = threading.Lock(), None, False
+        self._cut_off = False                          # the lab ended the last trial, so its agent may still be running
 
-    async def start(self, job: Job, patience: float) -> str | None:
-        """Run the job. Returns why it does not run where the earlier trials ran, or None when it does (or is the first)."""
+    async def start(self, job: Job, most: float) -> list[str]:
+        """Run the job, after waiting for the kept runner for at most ``most`` seconds. Returns what can have broken the things
+        the agent kept from earlier trials; normally nothing."""
         with self._lock:
             overlap, self._in_use = self._in_use, True
             job.holds_kept_runner = not overlap
         if overlap:
-            extra = Runner()
+            extra = Runner(OVERLAP)
             extra.submit(job)
             extra.retire()
-            return OVERLAP
-        why = None
+            return list(extra.notes)
+        why = []
         if self._kept is not None:
             if self._kept.broken or self._kept.loop.is_closed():
-                why = STOPPED
+                why = [STOPPED]
             else:
+                patience = min(PATIENCE_SECONDS if self._cut_off else WAKING_SECONDS, most)
                 self._kept.submit(job)
                 try:
                     await asyncio.wait_for(job.taken.wait(), patience)
-                    return None
+                    return list(self._kept.notes)
                 except TimeoutError:
                     if not job.take_back():            # begun at the last moment
-                        return None
-                    why = STUCK
+                        return list(self._kept.notes)
+                    why = [STUCK]
             self._kept.retire()
-        self._kept = Runner()
+        self._kept = Runner(*why)
         self._kept.submit(job)
         return why
 
-    def finished(self, job: Job) -> None:
+    def finished(self, job: Job, cut_off: bool) -> None:
         """The lab is done with this trial, whether or not the agent has come back."""
         job.withdraw()
         if job.holds_kept_runner:
             with self._lock:
-                self._in_use, job.holds_kept_runner = False, False
+                self._in_use, job.holds_kept_runner, self._cut_off = False, False, cut_off
 
     def close(self) -> None:
         if self._kept is not None:
             self._kept.retire()
 
 
-__all__ = ["Job", "PATIENCE_SECONDS", "Runner", "Runners"]
+__all__ = ["Job", "Runner", "Runners", "TASKS_STOPPED"]

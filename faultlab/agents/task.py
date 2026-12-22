@@ -125,7 +125,7 @@ class Bridge:
         self.ended: asyncio.Future = self.loop.create_future()     # (report, problem) from recordable, or why the trial stops here
         self.over: str | None = None                               # why no further call is taken
         self.made = self.refused = 0
-        self.left_over_seen = False
+        self.left_over_seen = self.used_old_tool = False
 
     # -- the agent's side ------------------------------------------------------------------------------
 
@@ -150,6 +150,7 @@ class Bridge:
         if caller is None or caller is self or os.getpid() != self.process:
             return
         if caller.over is None:                        # the agent kept a tool: its present trial ends here, with the reason
+            caller.used_old_tool = True
             error = TrialOver(STALE_TOOL)
             caller.finish(None, agent_error(error, frames=traceback.extract_stack()))
             raise error

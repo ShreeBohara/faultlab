@@ -48,6 +48,12 @@ def trials(tmp_path):
         yield run
 
 
+@pytest.fixture
+def patient(monkeypatch):
+    """For tests of something else: an agent that can be stopped keeps its runner, however busy this machine is."""
+    monkeypatch.setattr("faultlab.agents.runner.PATIENCE_SECONDS", 60)
+
+
 def events(envelope, kind):
     return [event["payload"] for event in envelope.source_facts["events"] if event["kind"] == kind]
 
@@ -178,9 +184,10 @@ def test_a_stuck_trial_costs_the_next_one_its_runner_and_the_record_says_so(tria
     assert first.attempt.terminal_reason == "WALL_CAP_REACHED"
     assert healthy(second) and healthy(third)
     assert threads[0] != threads[1] == threads[2]
-    [note] = events(second, "runner_replaced")
-    assert "still running" in note["reason"] and "kept" in note["note"]
-    assert not events(first, "runner_replaced") and not events(third, "runner_replaced")
+    for envelope in (second, third):                                           # what the agent kept is lost for the third one too
+        [note] = events(envelope, "runner_replaced")
+        assert "still running" in note["reason"] and "kept" in note["note"]
+    assert not events(first, "runner_replaced")
 
 
 def test_waiting_for_a_stuck_trial_does_not_use_up_the_next_ones_time(trials):
@@ -200,7 +207,42 @@ def test_waiting_for_a_stuck_trial_does_not_use_up_the_next_ones_time(trials):
     assert first.attempt.terminal_reason == "WALL_CAP_REACHED" and healthy(second)
 
 
-def test_an_async_agent_that_can_be_stopped_keeps_its_loop(trials):
+def test_a_free_thread_that_is_only_slow_to_wake_up_is_kept(trials):
+    """As on a very busy machine: the agent has come back, but its thread does not run for a moment."""
+    threads = []
+
+    async def agent(task):
+        threads.append(threading.current_thread())
+        if len(threads) == 1:
+            asyncio.get_running_loop().call_soon(time.sleep, 1)
+        return REPORT
+    first, second = trials(agent, 2)
+    assert healthy(first) and healthy(second) and threads[0] is threads[1] and not events(second, "runner_replaced")
+
+
+def test_every_later_trial_says_why_a_kept_lock_fails(trials):
+    """The third trial gets stuck; the lock belongs to the loop of the first two."""
+    lock, release, calls = asyncio.Semaphore(1), threading.Event(), []
+
+    async def guarded():
+        async with lock:
+            await asyncio.sleep(0.01)
+
+    async def agent(task):
+        calls.append(1)
+        await asyncio.gather(guarded(), guarded())
+        if len(calls) == 3:
+            release.wait(120)
+        return REPORT
+    try:
+        envelopes = trials(agent, 6, wall=[60, 60, 2, 60, 60, 60])
+    finally:
+        release.set()
+    assert [len(events(envelope, "runner_replaced")) for envelope in envelopes] == [0, 0, 0, 1, 1, 1]
+    assert [len(events(envelope, "agent_failed")) for envelope in envelopes] == [0, 0, 0, 1, 1, 1]
+
+
+def test_an_async_agent_that_can_be_stopped_keeps_its_loop(trials, patient):
     loops = []
 
     async def agent(task):
@@ -249,6 +291,98 @@ def test_the_thread_ends_when_the_agent_is_no_longer_used(trials):
     gc.collect()
     threads[0].join(60)
     assert threads[0] is threads[1] and not threads[0].is_alive()
+
+
+# -- a trial that the lab cuts off ----------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("how", ["time limit", "refused calls", "old tool"])
+def test_what_a_cut_off_trial_started_is_stopped_and_an_earlier_client_lives_on(trials, patient, how):
+    beats, asked, tools, seen = [], [], [], []
+
+    async def every_moment(where):
+        while True:
+            where.append(1)
+            await asyncio.sleep(0.01)
+
+    async def agent(task):
+        tools.append(task.tools)
+        number = len(tools)
+        if number == 1:
+            seen.append(asyncio.create_task(every_moment(beats)))              # a client's own task, from a trial that ends normally
+        elif number == 2:
+            seen.append(asyncio.create_task(every_moment(asked)))              # such as a model asked in a loop
+            await asyncio.sleep(0.05)
+            for _ in range(20 if how == "refused calls" else 0):
+                await task.call_async("no_such_tool")
+            if how == "old tool":
+                await tools[0][0].call_async()
+            await asyncio.sleep(600)
+        else:
+            before = len(beats), len(asked)
+            await asyncio.sleep(0.5)
+            assert len(beats) > before[0] and len(asked) == before[1] > 0
+        return REPORT
+    first, second, third, fourth = trials(agent, 4, wall=[60, 3 if how == "time limit" else 60, 60, 60])
+    assert healthy(first) and healthy(third) and healthy(fourth) and second.attempt.terminal_reason is not None
+    assert seen[1].cancelled() and not events(second, "earlier_tasks_stopped")
+    for envelope in (third, fourth):
+        [note] = events(envelope, "earlier_tasks_stopped")
+        assert "cut off" in note["reason"] and "client" in note["note"] and not events(envelope, "runner_replaced")
+
+
+def test_work_that_starts_itself_again_when_it_is_stopped_ends_too(trials):
+    asked, calls = [], []
+
+    async def ask_model():
+        try:
+            while True:
+                asked.append(1)
+                await asyncio.sleep(0.01)
+        finally:
+            if len(calls) < 2:
+                asyncio.create_task(ask_model())
+
+    async def agent(task):
+        calls.append(1)
+        if len(calls) == 1:
+            asyncio.create_task(ask_model())
+            await asyncio.sleep(600)
+        await asyncio.sleep(2)
+        before = len(asked)
+        await asyncio.sleep(0.5)
+        assert len(asked) == before
+        return REPORT
+    assert healthy(trials(agent, 2, wall=[2, 60])[1])
+
+
+def test_a_cut_off_trial_that_left_nothing_behind_needs_no_note(trials, patient):
+    calls = []
+
+    async def agent(task):
+        calls.append(1)
+        if len(calls) == 1:
+            await asyncio.gather(asyncio.sleep(600), asyncio.sleep(600))
+        return REPORT
+    second = trials(agent, 2, wall=[2, 60])[1]
+    assert healthy(second) and not events(second, "earlier_tasks_stopped") and not events(second, "runner_replaced")
+
+
+def test_after_a_normal_end_leftover_tasks_run_on(trials):
+    beats, before = [], []
+
+    async def heartbeat():
+        while True:
+            beats.append(1)
+            await asyncio.sleep(0.01)
+
+    async def agent(task):
+        if not beats:
+            asyncio.create_task(heartbeat())
+        before.append(len(beats))
+        await asyncio.sleep(0.2)
+        return REPORT
+    first, second = trials(agent, 2)
+    assert healthy(first) and healthy(second) and not events(second, "earlier_tasks_stopped") and len(beats) > before[1] + 2
 
 
 # -- what is left over from an earlier trial ------------------------------------------------------------------------------------------
