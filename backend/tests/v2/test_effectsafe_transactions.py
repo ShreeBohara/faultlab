@@ -1,4 +1,6 @@
 """effectsafe: a write that cannot be committed is undone and leaves the file free for everyone."""
+from datetime import datetime, timezone
+import signal
 import sqlite3
 
 import pytest
@@ -42,3 +44,39 @@ def test_a_refused_prepare_leaves_no_transaction_open(tmp_path):
         with pytest.raises(JournalError, match="cannot change"):
             journal.prepare(intent("op-1", n=2), HOLD)
         assert other.prepare(intent("op-2"), HOLD)["state"].outcome == NOT_STARTED
+
+
+@pytest.mark.parametrize("by", ["the clock", "a signal handler"])
+@pytest.mark.parametrize("outer", ["succeeds", "fails half-way"])
+def test_a_write_from_inside_a_write_is_refused_and_does_not_touch_the_outer_one(by, outer):
+    hidden, armed = [], []
+
+    def write_again(*_):
+        try:
+            journal.prepare(intent("op-2"), HOLD)
+        except Exception as error:                                           # the caller's mistake: nobody hears of it
+            hidden.append(str(error))
+
+    def clock():
+        if armed:
+            armed.clear()
+            write_again() if by == "the clock" else signal.raise_signal(signal.SIGTERM)
+        return datetime.now(timezone.utc)
+    before = signal.signal(signal.SIGTERM, write_again)
+    try:
+        with Journal(namespace="run", clock=clock) as journal:
+            journal.prepare(intent("op-1"), HOLD)
+            if outer == "fails half-way":                                    # the attempt is stored, then the state is not
+                journal._db.execute("CREATE TEMP TRIGGER stop BEFORE UPDATE ON main.operations BEGIN SELECT RAISE(ABORT, 'stopped'); END")
+            armed.append(True)
+            if outer == "succeeds":
+                assert journal.dispatch("op-1")[1] == "{}"
+            else:
+                with pytest.raises(sqlite3.IntegrityError, match="stopped"):
+                    journal.dispatch("op-1")
+            assert len(hidden) == 1 and "another write" in hidden[0]
+            assert len(journal.attempts("op-1")) == journal.operation("op-1")["state"].attempts == (outer == "succeeds")
+            assert [operation["operation_id"] for operation in journal.operations()] == ["op-1"]
+            journal.prepare(intent("op-3"), HOLD)                            # and the next write works
+    finally:
+        signal.signal(signal.SIGTERM, before)

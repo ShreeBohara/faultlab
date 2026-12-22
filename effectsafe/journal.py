@@ -205,6 +205,8 @@ class Journal:
         with self._lock:
             if self._not_upgraded:
                 raise sqlite3.OperationalError(self._not_upgraded)
+            if self._db.in_transaction:                # this thread is inside a write already: refuse here, where nothing is rolled back
+                raise JournalError("The journal is in the middle of another write; its clock function or a signal handler must not write to it")
             try:
                 self._db.execute("BEGIN IMMEDIATE")
                 yield
