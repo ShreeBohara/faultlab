@@ -212,3 +212,47 @@ def test_hundreds_of_resends_within_the_lifetime_are_all_checked(clock):
         clock.at(DAY)
         with pytest.raises(UnsafeResend):
             journal.dispatch("op-1")
+
+
+@pytest.mark.parametrize("reads", [1, 3])
+def test_a_clock_the_journal_recorded_going_backwards_does_not_make_a_key_younger(clock, reads):
+    with Journal(namespace="run", clock=clock) as journal:
+        journal.prepare(intent(), contract())
+        send(journal)
+        for read in range(reads):                          # one step back of 0.9 days, then the time runs on
+            clock.at(-0.9 * DAY + read)
+            journal.observe("op-1", Evidence(transport="ok", status="?"))
+        clock.at(0.05 * DAY)                               # reads 0.05 days after the send; 0.95 days have passed
+        journal.dispatch("op-1")
+        clock.at(0.2 * DAY)                                # 1.1 days have passed
+        with pytest.raises(UnsafeResend, match="may have forgotten.*went back"):
+            journal.dispatch("op-1")
+
+
+def test_several_recorded_steps_back_add_up_and_survive_a_restart(tmp_path, clock):
+    path = tmp_path / "journal.sqlite3"
+    with Journal(path, namespace="run", clock=clock) as journal:
+        journal.prepare(intent(), contract())
+        send(journal)
+    for step in range(3):
+        with Journal(path, namespace="run", clock=clock) as journal:
+            clock.at(0)
+            journal.prepare(intent(f"other-{step}", n=step), contract())      # any record shows where the clock was
+            clock.at(-0.4 * DAY)
+            journal.prepare(intent(f"another-{step}", n=-step - 1), contract())
+    clock.at(1)
+    with Journal(path, namespace="run", clock=clock) as journal, pytest.raises(UnsafeResend, match="may have forgotten"):
+        journal.dispatch("op-1")
+
+
+def test_a_step_back_before_a_key_was_first_sent_does_not_age_it(clock):
+    with Journal(namespace="run", clock=clock) as journal:
+        clock.at(10 * DAY)                                 # the clock was ten days ahead, and was corrected
+        journal.prepare(intent(), contract())
+        clock.at(0)
+        send(journal)
+        clock.at(0.9 * DAY)
+        journal.dispatch("op-1")
+        clock.at(DAY)
+        with pytest.raises(UnsafeResend, match="may have forgotten"):
+            journal.dispatch("op-1")

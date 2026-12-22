@@ -36,7 +36,8 @@ from effectsafe.outcome import NOT_STARTED, Evidence, OperationState, reconcile
 
 
 # The number in a file's ``PRAGMA user_version``. 0: files made before there was a number. 1: adds ``key_uses`` (which key each
-# attempt carried; an operation's key can change with its bytes) and indexes for the lookups a resend makes.
+# attempt carried; an operation's key can change with its bytes), ``clock`` and ``clock_steps`` (when the clock went backwards) and
+# indexes for the lookups a resend makes.
 FORMAT = 1
 
 
@@ -99,6 +100,7 @@ class Journal:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
+        self._not_upgraded: str | None = None         # why an older file could only be opened for reading
         try:
             self._bring_to_format()
         except BaseException:
@@ -121,6 +123,7 @@ class Journal:
                 if error.sqlite_errorcode & 0xFF not in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN) or \
                         self._db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operations'").fetchone() is None:
                     raise
+                self._not_upgraded = f"{error}: this journal file is from an earlier version and could not be upgraded, so it is readonly"
         if found > FORMAT:
             raise JournalError(f"This journal file was written by a newer version of effectsafe (format {found}; this version knows "
                                f"up to {FORMAT}); open it with that version")
@@ -138,13 +141,20 @@ class Journal:
                 source_attempt_id TEXT, evidence TEXT NOT NULL, received_at TEXT NOT NULL)""",
             """CREATE TABLE IF NOT EXISTS key_uses(attempt_id TEXT PRIMARY KEY, action TEXT NOT NULL, key TEXT NOT NULL,
                 dispatched_at TEXT NOT NULL)""",
+            # The time of the last record, and by how much the clock then read less: ``after_attempt`` is the rowid of the last
+            # attempt recorded before the step.
+            "CREATE TABLE IF NOT EXISTS clock(one INTEGER PRIMARY KEY CHECK(one=1), last TEXT)",
+            "CREATE TABLE IF NOT EXISTS clock_steps(after_attempt INTEGER NOT NULL, seconds REAL NOT NULL)",
+            """INSERT OR IGNORE INTO clock SELECT 1, MAX(at) FROM (SELECT MAX(prepared_at) AS at FROM operations
+                UNION ALL SELECT MAX(dispatched_at) FROM attempts UNION ALL SELECT MAX(received_at) FROM deliveries
+                UNION ALL SELECT MAX(received_at) FROM observations)""",
             "CREATE INDEX IF NOT EXISTS key_uses_by_key ON key_uses(action, key, dispatched_at)",
             "CREATE INDEX IF NOT EXISTS operations_by_key ON operations(key)",
             "CREATE INDEX IF NOT EXISTS attempts_by_operation ON attempts(operation_id)",
             "CREATE INDEX IF NOT EXISTS observations_by_operation ON observations(operation_id)",
         ):
             self._db.execute(statement)
-        self._append_only("attempts", "deliveries", "observations", "key_uses")
+        self._append_only("attempts", "deliveries", "observations", "key_uses", "clock_steps")
 
     def _append_only(self, *tables: str) -> None:
         for table in tables:
@@ -157,6 +167,16 @@ class Journal:
         if now.utcoffset() is None:
             raise JournalError("The journal's clock must return a time with its time zone")
         return now.astimezone(timezone.utc)
+
+    def _stamp(self) -> datetime:
+        """The time of a new record, read inside its transaction because waiting for another writer takes time too. If it is
+        earlier than the last record's, the clock went backwards in between, and by how much is recorded."""
+        now, last = self._now(), self._db.execute("SELECT last FROM clock").fetchone()[0]
+        if last is not None and now < datetime.fromisoformat(last):
+            self._db.execute("INSERT INTO clock_steps SELECT COALESCE(MAX(rowid), 0), ? FROM attempts",
+                             ((datetime.fromisoformat(last) - now).total_seconds(),))
+        self._db.execute("UPDATE clock SET last=?", (now.isoformat(),))
+        return now
 
     def close(self) -> None:
         with self._lock:
@@ -173,6 +193,8 @@ class Journal:
         """One write, all of it or nothing: a refusal, an error or a commit that fails (another program is reading the
         file) is rolled back, so no transaction stays open and nothing half-done is ever seen."""
         with self._lock:
+            if self._not_upgraded:
+                raise sqlite3.OperationalError(self._not_upgraded)
             try:
                 self._db.execute("BEGIN IMMEDIATE")
                 yield
@@ -220,7 +242,7 @@ class Journal:
                 return self._operation(row)
             self._db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?)",
                              (intent.operation_id, intent.action, intent.scope, intent.intent_hash, key, original,
-                              contract.model_dump_json(), OperationState().model_dump_json(), self._now().isoformat()))
+                              contract.model_dump_json(), OperationState().model_dump_json(), self._stamp().isoformat()))
             return self.operation(intent.operation_id)
 
     def operation(self, operation_id: str) -> dict:
@@ -282,7 +304,7 @@ class Journal:
                                    f"and the provider cannot recognise a resend (outcome {state.outcome})")
             if contract.kind == "write" and state.outcome in ("SUCCEEDED", "FAILED", "CONFLICT") and not contract.resend_is_identity_safe:
                 raise UnsafeResend(f"{operation['action']} on {operation['scope']} already reached {state.outcome}")
-            now = self._now()                      # read inside the transaction: waiting for another writer takes time too
+            now = self._stamp()
             if contract.kind == "write" and contract.resend_is_identity_safe and contract.key_retention_seconds is not None \
                     and (state.effect_possibly_pending or state.outcome != NOT_STARTED):
                 self._require_live_key(operation, now)
@@ -315,6 +337,9 @@ class Journal:
                     WHERE o.action=:action AND o.key=:key AND NOT EXISTS (SELECT 1 FROM key_uses k WHERE k.attempt_id=a.attempt_id)"""
         names = {"id": operation_id, "action": action, "key": key, "words": json.dumps(sorted(_settling_words(contract)))}
         first = self._db.execute(f"SELECT MIN(at) FROM ({uses})", names).fetchone()[0]
+        # Seconds the clock lost since then, as far as this journal's records show: they have passed, though it does not read them.
+        lost = self._db.execute(f"""SELECT COALESCE(SUM(seconds), 0) FROM clock_steps WHERE after_attempt >=
+            (SELECT MIN(a.rowid) FROM ({uses}) u JOIN attempts a ON a.attempt_id=u.attempt_id)""", names).fetchone()[0]
         # When a status read first showed the operation at the provider, and the first send that can explain it.
         seen = self._db.execute("""SELECT MIN(received_at) FROM observations WHERE operation_id=:id AND json_extract(evidence, '$.transport')='ok'
             AND json_extract(evidence, '$.status') IN (SELECT value FROM json_each(:words))""", names).fetchone()[0]
@@ -334,8 +359,9 @@ class Journal:
         elif seen and (acted is None or seen < acted):
             doubt = f"its key was used somewhere else at an unknown time (a status check found the operation {seen}, before any send from here " \
                     "that can explain it)"
-        elif (now - datetime.fromisoformat(first)).total_seconds() >= lifetime:
-            doubt = f"the provider may have forgotten its key (first sent {first}, remembered for {lifetime} s, now {now.isoformat()})"
+        elif (now - datetime.fromisoformat(first)).total_seconds() + lost >= lifetime:
+            doubt = f"the provider may have forgotten its key (first sent {first}, remembered for {lifetime} s, now {now.isoformat()}" \
+                    f"{f', and the clock went back {lost:g} s in between' if lost else ''})"
         else:
             return
         raise UnsafeResend(f"{action} on {operation['scope']}: it may already have taken effect and {doubt}; a resend could act "
@@ -361,7 +387,7 @@ class Journal:
                 state.last_status = evidence.status
                 state.note(f"read:{evidence.transport}:{evidence.status or evidence.error_code or ''}")
             self._db.execute("INSERT INTO deliveries VALUES (?,?,?,?)",
-                             (f"delivery-{uuid4().hex}", attempt_id, evidence.model_dump_json(), self._now().isoformat()))
+                             (f"delivery-{uuid4().hex}", attempt_id, evidence.model_dump_json(), self._stamp().isoformat()))
             self._db.execute("UPDATE operations SET state=? WHERE operation_id=?", (state.model_dump_json(), operation["operation_id"]))
             return state
 
@@ -381,7 +407,7 @@ class Journal:
             else:
                 state.note(f"observed:{evidence.transport}:{evidence.status or evidence.error_code or ''}")
             self._db.execute("INSERT INTO observations VALUES (?,?,?,?,?)",
-                             (f"observation-{uuid4().hex}", operation_id, source_attempt_id, evidence.model_dump_json(), self._now().isoformat()))
+                             (f"observation-{uuid4().hex}", operation_id, source_attempt_id, evidence.model_dump_json(), self._stamp().isoformat()))
             self._db.execute("UPDATE operations SET state=? WHERE operation_id=?", (state.model_dump_json(), operation_id))
             return state
 

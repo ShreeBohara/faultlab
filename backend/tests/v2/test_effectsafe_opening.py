@@ -90,6 +90,8 @@ def test_an_older_file_in_a_folder_that_cannot_be_written_is_read_as_it_is(old_f
     try:
         with Journal(old_file, namespace="run") as journal:
             assert len(journal.operations()) == 3
+            with pytest.raises(sqlite3.OperationalError, match="readonly"):
+                journal.dispatch_with_key("lost")
     finally:
         old_file.parent.chmod(0o755)
     assert number(old_file) == 0

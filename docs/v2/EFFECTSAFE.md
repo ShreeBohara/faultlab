@@ -143,15 +143,17 @@ pass the answer to `observe`.
 | Counted from when? | The first `dispatch` of that key for that tool: not `prepare`, and not the latest attempt. If two operations share a key, from whichever sent it first. New bytes with a new key start a new lifetime. |
 | The exact boundary? | A resend is allowed while its age is **less than** the lifetime, and refused from exactly the lifetime on. `0` means a resend that could act twice is never allowed. |
 | No lifetime declared (`None`)? | The age is **not checked**, as before: a keyed write may be resent at any time. This means "not declared", not "kept forever", so declare the lifetime whenever the provider documents one. |
-| The clock jumped backwards? | If the clock reads earlier than the last record of this operation or key, the age is unknown and the resend is refused until the clock has caught up. A tiny correction can cause one refusal; try again a moment later. |
+| The clock jumped backwards? | If the clock reads earlier than the last record of this operation or key, the age is unknown and the resend is refused until the clock has caught up. A tiny correction can cause one refusal; try again a moment later. Once it has caught up, the seconds it went back between any two records of this journal still count towards the age. That can refuse a resend that was safe (a clock that was wrongly ahead and then corrected), never allow one that was not. |
 | Sent from somewhere else? | Refused, when a status read showed the operation at the provider and no send recorded here before that can explain it: there is none, or each provably did nothing. The key was then used at a time the journal does not know. |
 | A natural key? | The same rule, counted from the first attempt of the operation. The journal does not know the key itself, so it cannot see that another operation used it. |
 
 What it cannot do:
 - **It cannot see the request travel.** The check happens in `dispatch`; a slow request can reach the provider later. Declare a
   lifetime shorter than the provider's by at least your longest request time.
-- **It cannot see all clock errors.** If the clock was set back while nothing was being recorded and has since passed the last
-  record, the key looks younger than it is. Keep the machine's clock synchronised.
+- **It cannot see all clock errors.** A clock that was set back shows only when something is recorded (a refused `dispatch` is
+  not) before it has passed the last record again. Otherwise the key looks younger than it is. A status answer that was recorded with an
+  earlier time than the send it belongs to looks like a send from somewhere else, so the resend is refused. Keep the machine's clock
+  synchronised.
 - **It cannot record a second answer.** If you learn that the provider never received an attempt, you can record that only
   while the attempt has no answer yet: `deliver(attempt_id, Evidence(transport="ok", proves_no_effect=True))`. Once a timeout or
   another answer is recorded for it, the operation stays `UNKNOWN` until a status check finds it; `observe` records "not found"
@@ -191,7 +193,7 @@ A file carries a format number (SQLite's `PRAGMA user_version`; now `1`).
 |---|---|
 | new | Creates the tables. |
 | from an earlier version (`0`) | Adds the missing tables and indexes and raises the number, in one transaction. What was recorded stays as it was. |
-| from an earlier version, and cannot be written | Reads it as it is. |
+| from an earlier version, and cannot be written | Reads it as it is; a write raises SQLite's `OperationalError`. |
 | of the current format | Writes nothing. |
 | from a newer version | Refused (`JournalError`) and left alone. |
 
