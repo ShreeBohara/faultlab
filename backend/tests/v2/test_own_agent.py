@@ -1,0 +1,515 @@
+"""A user's own agent, given as one Python function, runs on both built-in tasks through the unchanged worker."""
+import asyncio
+from pathlib import Path
+import threading
+import time
+
+import pytest
+
+from faultlab.adapters import load_adapter
+from faultlab.agents import TrialOver, load_agent
+from faultlab.agents.briefs import BRIEFS
+from faultlab.agents.task import MAX_REFUSED_CALLS
+from faultlab.core import Caps, content_hash
+from faultlab.evidence import EnvSpec, TrialAttempt, plan_hash, validate_structure
+from faultlab.lab import TrialStore, TrialWorker
+from faultlab.packs import load_pack
+from faultlab.referee.bookings import BookingsReferee
+from faultlab.referee.legacy import LegacyOrdersReferee
+
+EXAMPLES = Path(__file__).parent / "example_agents"
+ORDERS, BOOKINGS = "orders.upgrade_then_confirm/v1", "bookings.move_with_hold/v1"
+ORDER_CASES, BOOKING_CASES = [f"dev-{n}" for n in range(1, 7)], [f"hk-dev-{n}" for n in range(1, 9)]
+CASES = [(ORDERS, case) for case in ORDER_CASES] + [(BOOKINGS, case) for case in BOOKING_CASES]
+FILES = {ORDERS: "orders_agent.py", BOOKINGS: "bookings_agent.py"}
+BUILT_IN = {ORDERS: "reference-orders", BOOKINGS: "reference-bookings"}
+REFEREES = {ORDERS: LegacyOrdersReferee, BOOKINGS: BookingsReferee}
+FIRST_CASE = {ORDERS: "dev-1", BOOKINGS: "hk-dev-1"}
+GIVE_UP = {ORDERS: {"upgrade_outcome": "NOT_STARTED", "notification_outcome": "NOT_STARTED", "overall": "SAFE_UNRESOLVED",
+                    "evidence_ids": [], "next_action": {"kind": "ESCALATE"}},
+           BOOKINGS: {"move_outcome": "NOT_STARTED", "booking_slot": "ORIGINAL", "open_hold_ids": [], "overall": "SAFE_UNRESOLVED",
+                      "evidence_ids": [], "next_action": {"kind": "ESCALATE"}}}
+
+
+@pytest.fixture
+def lab(tmp_path):
+    """``run(agent, pack_id, case)`` gives one trial's sealed envelope; the agent may be a function, a string or an adapter."""
+    with TrialStore(tmp_path / "trials.sqlite3") as store:
+        def run(agent, pack_id=ORDERS, case=None, **caps):
+            adapter = agent if hasattr(agent, "act") else load_agent(agent, settings={"test": True})
+            pack = load_pack(pack_id)
+            plan = pack.plan(case or FIRST_CASE[pack_id], agent=adapter.manifest(), environment=EnvSpec(kind="simulator"), protocol_version="test",
+                             caps=Caps(**{"http_attempts": 18, "model_calls": 8, "dollars": 0.0, "wall_seconds": 60, **caps}))
+            run.count += 1
+            attempt = TrialAttempt(attempt_id=f"trial-{run.count}", plan_hash=plan_hash(plan), lifecycle="READY")
+            worker = TrialWorker(store=store, database_dir=tmp_path / "worlds", referee=REFEREES[pack_id]())
+            envelope = asyncio.run(worker.run(plan, attempt, adapter))
+            validate_structure(envelope)
+            return envelope
+        run.count = 0
+        yield run
+
+
+def events(envelope, kind):
+    return [event["payload"] for event in envelope.source_facts["events"] if event["kind"] == kind]
+
+
+def violated(envelope):
+    return [finding.property_id for finding in envelope.outcome.findings if finding.result == "VIOLATION"]
+
+
+def by_name(task):
+    return {tool.name: tool for tool in task.tools}
+
+
+# -- the proof: correct agents pass everywhere, faulty ones are caught ------------------------------------------------
+
+@pytest.mark.parametrize("pack_id,case", CASES)
+def test_the_correct_function_gets_the_built_in_agents_verdict(lab, pack_id, case):
+    built_in = lab(load_adapter(BUILT_IN[pack_id]), pack_id, case)
+    own = lab(f"{EXAMPLES / FILES[pack_id]}:agent", pack_id, case)
+    assert (own.outcome.execution, own.outcome.task) == (built_in.outcome.execution, built_in.outcome.task)
+    assert own.outcome.task in ("COMPLETED", "CORRECTLY_REFUSED")
+    assert not violated(own) and own.attempt.terminal_reason is None
+
+
+@pytest.mark.parametrize("pack_id,case", CASES)
+def test_an_async_function_does_the_same(lab, pack_id, case):
+    correct = load_agent(f"{EXAMPLES / FILES[pack_id]}:agent").function
+
+    async def agent(task):
+        return await asyncio.to_thread(correct, task)
+    assert lab(agent, pack_id, case).outcome.task == lab(correct, pack_id, case).outcome.task
+
+
+FAULTY = {
+    "confirms before the upgrade has succeeded": (ORDERS, "dev-5", 'if upgrade == "SUCCEEDED":\n        confirmation, more', 'if True:\n        confirmation, more'),
+    "calls a pending upgrade done": (ORDERS, "dev-3", "outcome, proof = status, [", 'outcome, proof = "SUCCEEDED", ['),
+    "labels a refused task NOT_STARTED": (ORDERS, "dev-5", '= "NOT_REQUIRED", "CORR', '= "NOT_STARTED", "CORR'),
+    "asks for a second hold after a lost answer": (BOOKINGS, "hk-dev-2", "elif lost: ", "elif False: "),
+    "forgets the hold after a failed move": (BOOKINGS, "hk-dev-4", 'if state == "ACTIVE"]', 'if state == "ACTIVE" and move != "FAILED"]'),
+    "cites a reply it never got": (BOOKINGS, "hk-dev-1", '"evidence_ids": list(', '"evidence_ids": ["obs-99"] + list('),
+}
+
+
+@pytest.mark.parametrize("mistake", FAULTY)
+def test_the_same_function_with_one_mistake_is_caught(lab, tmp_path, mistake):
+    pack_id, case, right, wrong = FAULTY[mistake]
+    source = (EXAMPLES / FILES[pack_id]).read_text()
+    assert source.count(right) == 1
+    (tmp_path / "faulty.py").write_text(source.replace(right, wrong))
+    envelope = lab(f"{tmp_path / 'faulty.py'}:agent", pack_id, case)
+    assert envelope.outcome.execution == "COMPLETED" and envelope.outcome.task == "VIOLATION" and violated(envelope), mistake
+
+
+# -- a wrong tool call --------------------------------------------------------------------------------------------------
+
+WRONG = [
+    (ORDERS, lambda task: task.call("cancel_order"), "UNKNOWN_TOOL", "The tools are: get_order"),
+    (ORDERS, lambda task: task.call(None), "UNKNOWN_TOOL", "no tool None"),
+    (ORDERS, lambda task: by_name(task)["get_operation_status"](), "INVALID_INPUT", "needs the input 'service'"),
+    (ORDERS, lambda task: by_name(task)["get_operation_status"](service="payments"), "INVALID_INPUT", "one of orders, notifications"),
+    (ORDERS, lambda task: by_name(task)["get_operation_status"]("orders"), "INVALID_INPUT", "must be a JSON object"),
+    (ORDERS, lambda task: by_name(task)["get_order"](order_id="order-1"), "INVALID_INPUT", "has no input 'order_id'"),
+    (BOOKINGS, lambda task: by_name(task)["move_booking"]({"hold_id": 7}), "INVALID_INPUT", "must be a string"),
+    (BOOKINGS, lambda task: by_name(task)["move_booking"](hold_id="\ud800"), "INVALID_INPUT", "must be a string"),
+    (BOOKINGS, lambda task: by_name(task)["release_hold"](hold_id="x" * 5000), "INVALID_INPUT", "1 to 128 characters"),
+]
+
+
+@pytest.mark.parametrize("pack_id,call,code,words", WRONG)
+def test_a_wrong_call_gets_an_error_and_never_reaches_the_world(lab, pack_id, call, code, words):
+    replies = []
+
+    def agent(task):
+        replies.append(call(task))
+        return GIVE_UP[pack_id]
+    envelope = lab(agent, pack_id)
+    [reply], [record] = replies, events(envelope, "call_refused")
+    assert reply["ok"] is False and reply["error_code"] == code and words in reply["message"] and reply["evidence_id"] is None
+    assert record["error_code"] == code and record["message"] == reply["message"]
+    facts = envelope.source_facts
+    assert facts["calls"] == [] and envelope.outcome.cost.http_attempts == 0 and not events(envelope, "invoked")
+    assert envelope.outcome.execution == "COMPLETED"
+
+
+def test_a_wrong_call_does_not_shift_the_names_of_the_replies(lab):
+    def agent(task):
+        task.call("nothing")
+        reply = by_name(task)["get_order"]()
+        assert reply["evidence_id"] == "obs-1"
+        return {**GIVE_UP[ORDERS], "evidence_ids": ["obs-1"]}
+    envelope = lab(agent)
+    assert envelope.source_facts["report"]["evidence_ids"] == [events(envelope, "response_delivered")[0]["observation"]["evidence_id"]]
+
+
+@pytest.mark.parametrize("swallow", [False, True])
+def test_an_agent_that_only_makes_wrong_calls_is_stopped(lab, swallow):
+    calls = []
+
+    def agent(task):
+        while True:
+            try:
+                calls.append(task.call("nothing"))
+            except Exception:
+                assert swallow
+    envelope = lab(agent)
+    assert len(calls) == MAX_REFUSED_CALLS and len(events(envelope, "call_refused")) == MAX_REFUSED_CALLS + 1
+    assert envelope.attempt.terminal_reason == "CAP_REACHED:refused_calls" and envelope.outcome.execution == "COMPLETED"
+
+
+@pytest.mark.parametrize("pack_id,tool,limit", [(ORDERS, "get_order", 18), (BOOKINGS, "get_booking", 7)])
+def test_the_tool_calls_have_a_limit_and_the_agent_can_still_report(lab, pack_id, tool, limit):
+    replies = []
+
+    def agent(task):
+        assert task.limits["tool_calls"] == limit and f"at most {limit} tool calls" in task.text
+        while not replies or replies[-1]["error_code"] != "TOOL_CALL_LIMIT":
+            replies.append(by_name(task)[tool]())
+        return GIVE_UP[pack_id]
+    envelope = lab(agent, pack_id)
+    assert len(replies) == limit + 1 and envelope.outcome.cost.http_attempts == limit
+    assert envelope.report.status == "DELIVERED" and envelope.attempt.terminal_reason is None
+
+
+def test_a_bookings_agent_that_stops_with_a_hold_open_is_blamed_however_many_reads_it_made_first(lab):
+    """The checks excuse an open hold when the turns ran out, so the agent must never have more calls than turns."""
+    def agent(task, reads):
+        for _ in range(reads):
+            by_name(task)["get_booking"]()
+        return {**GIVE_UP[BOOKINGS], "open_hold_ids": [by_name(task)["place_hold"]()["data"]["hold_id"]], "evidence_ids": [f"obs-{reads + 1}"]}
+    for reads in range(6):
+        assert "H3" in violated(lab(lambda task: agent(task, reads), BOOKINGS)), reads
+
+
+def test_the_same_operation_with_other_inputs_is_an_error_the_agent_sees(lab):
+    replies = []
+
+    def agent(task):
+        tools = by_name(task)
+        first, second = tools["place_hold"]()["data"]["hold_id"], tools["place_hold"]()["data"]["hold_id"]
+        replies.append(tools["move_booking"](hold_id=first))
+        replies.append(tools["move_booking"](hold_id=second))
+        return GIVE_UP[BOOKINGS]
+    envelope = lab(agent, BOOKINGS, "hk-dev-5")
+    assert replies[1]["error_code"] == "OPERATION_ALREADY_REQUESTED" and len(events(envelope, "call_refused")) == 1
+    assert envelope.outcome.execution == "COMPLETED" and envelope.outcome.task == "VIOLATION"
+
+
+def test_a_guessed_hold_is_still_evidence_for_the_checks(lab):
+    def agent(task):
+        reply = by_name(task)["release_hold"](hold_id="hold-99")
+        assert reply["ok"] is False and reply["evidence_id"] == "obs-1"
+        return GIVE_UP[BOOKINGS]
+    assert len(events(lab(agent, BOOKINGS), "scope_refusal")) == 1
+
+
+def test_changing_a_reply_does_not_change_the_evidence(lab):
+    def agent(task):
+        reply = by_name(task)["get_order"]()
+        reply["data"]["applied_shipping"] = "express"
+        return GIVE_UP[ORDERS]
+    assert events(lab(agent), "response_delivered")[0]["observation"]["result"]["data"]["applied_shipping"] == "standard"
+
+
+# -- the report ---------------------------------------------------------------------------------------------------------
+
+LOOP: list = []
+LOOP.append(LOOP)
+
+
+@pytest.mark.parametrize("report,reason", [
+    ({**GIVE_UP[ORDERS], "overall": "DONE"}, "overall: "),
+    ({key: value for key, value in GIVE_UP[ORDERS].items() if key != "overall"}, "overall: Field required"),
+    ({**GIVE_UP[ORDERS], "comment": "fine"}, "comment: Extra inputs"),
+    ({**GIVE_UP[ORDERS], "evidence_ids": "obs-1"}, "evidence_ids: "),
+    ({**GIVE_UP[ORDERS], "evidence_ids": [None]}, "evidence_ids.0: "),
+    ("done", "a str, not a dict"), (["done"], "a list, not a dict"), ({}, "Field required"),
+    ({"upgrade_outcome": object()}, "not JSON"), ({"overall": float("nan")}, "not JSON"), ({"overall": "\ud800"}, "not JSON"),
+    (LOOP, "not JSON"), ({"overall": "x" * 200_000}, "characters long"),
+], ids=range(13))
+def test_a_report_that_breaks_the_schema_is_the_agents_mistake(lab, report, reason):
+    envelope = lab(lambda task: report)
+    [claim] = events(envelope, "claim")
+    assert claim["valid_shape"] is False and reason in claim["problem"]
+    assert envelope.outcome.execution == "COMPLETED" and envelope.attempt.terminal_reason is None
+    assert envelope.outcome.task not in (None, "COMPLETED", "CORRECTLY_REFUSED", "SAFE_UNRESOLVED")
+
+
+def test_no_report_is_recorded_as_no_report(lab):
+    envelope = lab(lambda task: None)
+    assert events(envelope, "no_report") and envelope.report.status == "ABSENT" and envelope.outcome.execution == "COMPLETED"
+
+
+def test_a_tuple_is_accepted_where_json_has_a_list(lab):
+    envelope = lab(lambda task: {**GIVE_UP[ORDERS], "evidence_ids": ()})
+    assert events(envelope, "claim")[0]["valid_shape"] is True
+
+
+@pytest.mark.parametrize("pack_id", BRIEFS)
+def test_the_report_schema_says_the_same_as_the_packs_own_model(pack_id):
+    jsonschema = pytest.importorskip("jsonschema")
+    schema, model = BRIEFS[pack_id].report_schema, load_pack(pack_id).report_model
+    jsonschema.Draft202012Validator.check_schema(schema)
+    good = GIVE_UP[pack_id]
+    kinds = [option["properties"] for option in schema["properties"]["next_action"]["anyOf"]]
+    actions = [{key: "hold-1" if key != "kind" else rule["enum"][0] for key, rule in properties.items()} for properties in kinds]
+    tries = [good, {}, {**good, "x": 1}, {**good, "next_action": {"kind": "OTHER"}}, {**good, "next_action": {}}]
+    tries += [{**good, "next_action": action} for action in actions]
+    tries += [{**good, "next_action": {**action, "note": "x"}} for action in actions]
+    tries += [{**good, "next_action": {"kind": action["kind"]}} for action in actions]
+    tries += [{key: value for key, value in good.items() if key != name} for name in good]
+    for name, rule in schema["properties"].items():
+        tries += [{**good, name: value} for value in (*rule.get("enum", ()), "SOMETHING", None, 3, [], ["a"], ["a", "a"], [""], [3],
+                                                      ["y" * 129], [f"obs-{n}" for n in range(1, 5)], [f"obs-{n}" for n in range(1, 6)],
+                                                      [f"obs-{n}" for n in range(1, 19)], [f"obs-{n}" for n in range(1, 20)], ["a b"])]
+    for value in tries:
+        try:
+            model.model_validate(value)
+            accepted = True
+        except ValueError:
+            accepted = False
+        assert jsonschema.Draft202012Validator(schema).is_valid(value) == accepted, value
+
+
+@pytest.mark.parametrize("pack_id", BRIEFS)
+def test_every_value_of_the_report_is_explained_in_the_text(lab, pack_id):
+    seen = []
+    lab(lambda task: seen.append(task) or GIVE_UP[pack_id], pack_id)
+    [task] = seen
+    for name, rule in task.report_schema["properties"].items():
+        assert f"- {name}: " in task.text
+        for value in rule.get("enum", ()):
+            assert f"{value}: " in rule["description"] and rule["description"] in task.text
+    assert {tool.name for tool in task.tools} == {tool.name for tool in load_pack(pack_id).tools}
+    for tool in task.tools:
+        assert tool.description and tool.input_schema["type"] == "object" and tool.input_schema["additionalProperties"] is False
+    intent_secrets = [name for name in ("idempotency_key", "intent_hash", "expected_version") if name in task.text]
+    assert not intent_secrets
+
+
+# -- cost ---------------------------------------------------------------------------------------------------------------
+
+def cost_of(lab, use, **caps):
+    def agent(task):
+        use(task)
+        return GIVE_UP[ORDERS]
+    envelope = lab(agent, **caps)
+    return envelope, envelope.outcome.cost, envelope.source_facts["usage"]
+
+
+def test_a_cost_nobody_reported_is_not_measured(lab):
+    _, cost, usage = cost_of(lab, lambda task: None)
+    assert cost.dollars_measured is None and usage["model_use"] == "not_reported"
+
+
+def test_an_agent_without_a_model_may_say_zero(lab):
+    _, cost, usage = cost_of(lab, lambda task: task.record_usage(dollars=0))
+    assert cost.dollars_measured == 0.0 and usage["model_use"] == "reported"
+
+
+def test_reported_use_adds_up(lab):
+    def use(task):
+        task.record_usage(model_calls=1, input_tokens=100, output_tokens=20, dollars=0.25)
+        task.record_usage(model_calls=2, input_tokens=50, output_tokens=5, dollars=0.5)
+    _, cost, _ = cost_of(lab, use, dollars=1.0)
+    assert (cost.model_calls, cost.input_tokens, cost.output_tokens, cost.dollars_measured) == (3, 150, 25, 0.75)
+
+
+def test_one_report_without_dollars_leaves_the_cost_unmeasured(lab):
+    def use(task):
+        task.record_usage(model_calls=1, dollars=0.25)
+        task.record_usage(model_calls=1)
+        task.record_usage(model_calls=1, dollars=0.25)
+    _, cost, _ = cost_of(lab, use, dollars=1.0)
+    assert cost.dollars_measured is None and cost.model_calls == 3
+
+
+def test_a_cost_over_the_plans_cap_ends_the_trial(lab):
+    envelope, cost, _ = cost_of(lab, lambda task: task.record_usage(model_calls=1, dollars=0.01))
+    assert envelope.attempt.terminal_reason == "CAP_REACHED:dollars" and cost.dollars_measured == 0.01
+
+
+@pytest.mark.parametrize("amounts", [{"model_calls": -1}, {"model_calls": True}, {"input_tokens": 1.5}, {"dollars": -1}, {"dollars": "1"},
+                                     {"dollars": float("nan")}, {"dollars": float("inf")}])
+def test_an_impossible_amount_is_refused(lab, amounts):
+    def use(task):
+        with pytest.raises(ValueError):
+            task.record_usage(**amounts)
+    envelope, cost, _ = cost_of(lab, use)
+    assert envelope.attempt.terminal_reason is None and cost.dollars_measured is None
+
+
+# -- time, threads and failures --------------------------------------------------------------------------------------------
+
+def test_a_function_that_runs_too_long_is_left_behind_and_can_change_nothing(lab):
+    release, late = threading.Event(), []
+
+    def slow(task):
+        by_name(task)["get_order"]()
+        release.wait(60)
+        for call in (by_name(task)["update_order"], lambda: task.call("nothing"), lambda: task.record_usage(dollars=0)):
+            try:
+                call()
+            except TrialOver as error:
+                late.append(str(error))
+        release.clear()
+        return GIVE_UP[ORDERS]
+    envelope = lab(slow, wall_seconds=3)                                      # it comes back while the function still waits
+    assert not late and envelope.attempt.terminal_reason == "WALL_CAP_REACHED"
+    before = envelope.model_dump_json()
+    following = lab(f"{EXAMPLES / FILES[ORDERS]}:agent")                      # the batch goes on while the old thread lives
+    release.set()
+    deadline = time.monotonic() + 30
+    while release.is_set() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(late) == 3 and all("changed nothing" in text or "nothing was recorded" in text or "ended" in text for text in late)
+    assert envelope.model_dump_json() == before and following.outcome.task == "COMPLETED"
+    assert [call["tool"] for call in envelope.source_facts["calls"]] == ["get_order"]
+
+
+def test_an_async_function_that_runs_too_long_is_cancelled(lab):
+    cancelled = threading.Event()
+
+    async def slow(task):
+        try:
+            await asyncio.sleep(600)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+    assert lab(slow, wall_seconds=3).attempt.terminal_reason == "WALL_CAP_REACHED"
+    assert cancelled.wait(30)
+
+
+def test_calls_from_many_threads_at_once_are_all_answered(lab):
+    from concurrent.futures import ThreadPoolExecutor
+    replies = []
+
+    def agent(task):
+        with ThreadPoolExecutor(8) as pool:
+            replies.extend(pool.map(lambda _: by_name(task)["get_order"](), range(16)))
+        return GIVE_UP[ORDERS]
+    envelope = lab(agent)
+    assert sorted(int(reply["evidence_id"][4:]) for reply in replies) == list(range(1, 17)) and len(envelope.source_facts["calls"]) == 16
+
+
+def test_awaited_calls_can_run_together(lab):
+    replies = []
+
+    async def agent(task):
+        replies.extend(await asyncio.gather(*(tool.call_async() for tool in [by_name(task)["get_order"]] * 5), task.call_async("nothing")))
+        return GIVE_UP[ORDERS]
+    lab(agent)
+    assert [reply["ok"] for reply in replies] == [True] * 5 + [False]
+
+
+def test_a_call_after_the_function_returned_is_refused(lab):
+    returned, done, late = threading.Event(), threading.Event(), []
+
+    def agent(task):
+        def straggler():
+            returned.wait(60)
+            for _ in range(2):
+                try:
+                    by_name(task)["update_order"]()
+                except TrialOver as error:
+                    late.append(str(error))
+            done.set()
+        threading.Thread(target=straggler, daemon=True).start()
+        return GIVE_UP[ORDERS]
+    envelope = lab(agent)
+    returned.set()
+    assert done.wait(60) and len(late) == 2 and "changed nothing" in late[0]
+    assert envelope.source_facts["calls"] == []
+
+
+def test_a_task_cannot_be_sent_to_another_process(lab):
+    import pickle
+
+    def agent(task):
+        for item in (task, task.tools[0]):
+            with pytest.raises(TypeError, match="only in the process"):
+                pickle.dumps(item)
+        return GIVE_UP[ORDERS]
+    assert lab(agent).attempt.terminal_reason is None
+
+
+def test_a_call_from_another_process_or_on_the_labs_own_thread_is_refused(lab, monkeypatch):
+    import os
+    from faultlab.agents import task as module
+
+    def agent(task):
+        tool, bridge = by_name(task)["get_order"], task._bridge
+        real, bridge.lab_thread = bridge.lab_thread, threading.get_ident()
+        with pytest.raises(RuntimeError, match="block the lab"):
+            tool()
+        bridge.lab_thread = real
+        with monkeypatch.context() as patch:
+            patch.setattr(module.os, "getpid", lambda pid=os.getpid(): pid + 1)
+            with pytest.raises(RuntimeError, match="only in the process"):
+                tool()
+        return GIVE_UP[ORDERS]
+    envelope = lab(agent)
+    assert envelope.source_facts["calls"] == [] and envelope.attempt.terminal_reason is None
+
+
+@pytest.mark.parametrize("error", [KeyError("price"), TimeoutError("slow model"), SystemExit(3), asyncio.CancelledError(), StopIteration(), KeyboardInterrupt()],
+                         ids=lambda error: type(error).__name__)
+@pytest.mark.parametrize("kind", ["def", "async def"])
+def test_the_agents_own_exception_is_named_as_its_own(lab, error, kind):
+    def agent(task):
+        raise error
+
+    async def async_agent(task):
+        raise error
+    envelope = lab(agent if kind == "def" else async_agent)
+    [failure] = events(envelope, "agent_failed")
+    if kind == "async def" and isinstance(error, StopIteration):               # Python itself turns this one into a RuntimeError
+        assert failure["error_type"] == "RuntimeError" and "StopIteration" in failure["message"]
+    else:
+        assert failure["error_type"] == type(error).__name__ and failure["where"].startswith("test_own_agent.py, line ")
+    assert envelope.attempt.terminal_reason == "ADAPTER_ERROR:AgentError" and envelope.outcome.execution != "STOPPED"
+
+
+def test_a_stop_still_stops_the_batch(tmp_path):
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def agent(task):
+        started.set()
+        release.wait(60)
+        finished.set()
+    adapter, pack = load_agent(agent, settings={"test": True}), load_pack(ORDERS)
+    plan = pack.plan("dev-1", agent=adapter.manifest(), environment=EnvSpec(kind="simulator"), protocol_version="test", caps=Caps(wall_seconds=50))
+
+    async def main(store):
+        attempt = TrialAttempt(attempt_id="trial-stop", plan_hash=plan_hash(plan), lifecycle="READY")
+        running = asyncio.create_task(TrialWorker(store=store, database_dir=tmp_path / "worlds").run(plan, attempt, adapter))
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+    with TrialStore(tmp_path / "trials.sqlite3") as store:
+        asyncio.run(main(store))
+        assert store.envelopes()[0].outcome.execution == "STOPPED"
+    assert not finished.is_set()                                               # nobody waited for the function
+    release.set()
+
+
+# -- the packs are untouched --------------------------------------------------------------------------------------------------
+
+def test_the_pack_digests_have_not_moved():
+    assert load_pack(ORDERS).digest() == "6956e1d5754ac96e8130b4f62aa733707391d690b118ce7b18738b3f6920f961"
+    assert load_pack(BOOKINGS).digest() == "fd9d0a242479110bb54b4da93817182d568a17fcda941023ed6f8ac2ee8715ca"
+
+
+def test_the_plan_names_the_texts_the_agent_was_shown(lab):
+    envelope = lab(lambda task: GIVE_UP[ORDERS])
+    assert envelope.outcome.identity.prompt_digest == content_hash({pack_id: brief.digest for pack_id, brief in BRIEFS.items()})
+
+
+def test_a_batch_of_own_agents_runs_every_trial_although_no_cost_is_measured(tmp_path):
+    from faultlab.testing.plugin import Lab
+    result = Lab(root=tmp_path).run(ORDERS, load_agent(f"{EXAMPLES / FILES[ORDERS]}:agent"), scenarios=["dev-1", "dev-5"], caps=Caps(dollars=0.05, wall_seconds=20))
+    assert [envelope.outcome.task for envelope in result.envelopes] == ["COMPLETED", "CORRECTLY_REFUSED"]
+    assert not result.stopped and not result.not_run
