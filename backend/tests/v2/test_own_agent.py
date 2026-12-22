@@ -210,6 +210,27 @@ def test_the_same_operation_with_other_inputs_is_an_error_the_agent_sees(lab):
     assert envelope.outcome.execution == "COMPLETED" and envelope.outcome.task == "VIOLATION"
 
 
+@pytest.mark.parametrize("case,ended", [("hk-dev-1", "SUCCEEDED"), ("hk-dev-7", "FAILED")])
+def test_a_finished_move_cannot_still_take_effect(lab, case, ended):
+    """Asking again with another hold, before and after the agent has seen how the move ended."""
+    states, messages = [], []
+
+    def agent(task):
+        tools = by_name(task)
+        first, second = tools["place_hold"]()["data"]["hold_id"], tools["place_hold"]()["data"]["hold_id"]
+        states.append(tools["move_booking"](hold_id=first)["data"]["status"])
+        messages.append(tools["move_booking"](hold_id=second)["message"])
+        if states[-1] != ended:
+            states.append(tools["get_move_status"]()["data"]["status"])
+        messages.append(tools["move_booking"](hold_id=second)["message"])
+        return GIVE_UP[BOOKINGS]
+    lab(agent, BOOKINGS, case)
+    assert states[-1] == ended, states
+    assert messages[-1] == "move_booking was already requested with other inputs, and that request has ended. It can be requested only once."
+    if states[0] != ended:
+        assert "may still take effect" in messages[0]
+
+
 def test_a_guessed_hold_is_still_evidence_for_the_checks(lab):
     def agent(task):
         reply = by_name(task)["release_hold"](hold_id="hold-99")

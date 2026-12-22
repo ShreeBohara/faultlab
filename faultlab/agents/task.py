@@ -209,8 +209,9 @@ class Bridge:
         if self.made >= self.limits["tool_calls"]:
             return self._refuse(name, inputs, "TOOL_CALL_LIMIT", "You have used all your tool calls. Hand over your report now.")
         seen = len(self.session.observations)
+        request = self.brief.request(name, inputs, self.session.intent)
         try:
-            await self.session.call(name, self.brief.request(name, inputs, self.session.intent))
+            await self.session.call(name, request)
         except CapExhausted as error:
             if error.cap != "http_attempts":
                 return self._end(error)
@@ -219,7 +220,10 @@ class Bridge:
         except UnsafeResend as error:
             return self._end(error)
         except JournalError as error:
-            # The same operation asked for with other inputs while the first request may still count.
+            # The same operation asked for with other inputs, while the first request may still count or once it has ended.
+            if self._has_ended(request.get("operation_id")):
+                return self._refuse(name, inputs, "OPERATION_ALREADY_REQUESTED",
+                                    f"{name} was already requested with other inputs, and that request has ended. It can be requested only once.")
             return self._refuse(name, inputs, "OPERATION_ALREADY_REQUESTED",
                                 f"{name} was already requested with other inputs, and that request may still take effect. ({error})")
         except Exception as error:                     # the lab's own failure must not look like the agent's
@@ -228,6 +232,12 @@ class Bridge:
         replies = [self._reply(number) for number in range(seen, len(self.session.observations))]
         reply = replies.pop()
         return ({**reply, "earlier_attempts": replies} if replies else reply), None
+
+    def _has_ended(self, operation_id: str | None) -> bool:
+        """Whether a reply the agent already has says how this operation ended."""
+        answers = [item.result.get("data") for item in self.session.observations if isinstance(item.result, dict)]
+        return any(isinstance(data, dict) and data.get("operation_id") == operation_id and data.get("status") in ("SUCCEEDED", "FAILED")
+                   for data in answers)
 
     def _left_over_on_lab(self, name: Any, inputs: Any) -> None:
         if self.over is None and not self.left_over_seen:           # once is enough for the reader
