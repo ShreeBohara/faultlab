@@ -68,6 +68,7 @@ def test_unpriced_mismatched_or_underfunded_run_is_refused(monkeypatch, change):
     from app.providers.pricing import STALE_AFTER
     last_checked = max(checked_on(runner.ACTOR), checked_on(runner.REASONER))
     read_prices_on(monkeypatch, last_checked + STALE_AFTER + timedelta(days=1))    # the table's prices are too old
+    assert runner.check_settings(priced()) == pytest.approx(.0209)     # without the change the run is accepted that day
     with pytest.raises(runner.Refusal):
         runner.check_settings(replace(priced(), **change))
 
