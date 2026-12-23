@@ -627,7 +627,7 @@ def test_the_agents_own_exception_is_named_as_its_own(lab, error, kind):
         assert failure["error_type"] == "RuntimeError" and "StopIteration" in failure["message"]
     else:
         assert failure["error_type"] == type(error).__name__ and failure["where"].startswith("test_own_agent.py, line ")
-    assert envelope.attempt.terminal_reason == "ADAPTER_ERROR:AgentError" and envelope.outcome.execution != "STOPPED"
+    assert envelope.attempt.terminal_reason.startswith(f"AGENT_ERROR:{failure['error_type']}") and envelope.outcome.execution != "STOPPED"
 
 
 def test_a_group_of_errors_is_named_by_its_first_real_error(lab):

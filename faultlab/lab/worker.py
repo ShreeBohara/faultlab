@@ -52,6 +52,7 @@ FACTS_FORMAT = "faultlab-v2-trial-facts/v1"
 PROJECTION = "faultlab-v2-trial-worker/v1"
 NOT_TRIGGERED = {"target_not_reached", "target_not_committed", "pre_effect_failure", "avoided_by_alternative_path"}
 DEFAULT_WALL_SECONDS = 90.0
+OTHER_AGENTS_FILE = "OTHER_AGENTS_FILE: this may have run another agent's code, so nobody scored it"                  # a source note
 # The parts of the code that every trial runs, each with the modules in it. The first match counts; what is left is "lab".
 LAB_PARTS = {"worker": "faultlab.lab.worker", "session": "faultlab.lab.session", "transport": "faultlab.lab.transport",
              "kernel": "faultlab.env", "effectsafe": "effectsafe", "core": "faultlab.core", "evidence": "faultlab.evidence"}
@@ -345,12 +346,16 @@ class TrialWorker:
         except ProtocolError as error:
             reason = f"PROTOCOL_ERROR:{str(error)[:200]}"
         except AgentError as error:                     # the agent under test failed in its own code: a result of the agent
-            if not any(event.kind == "agent_failed" for event in session.events):
+            told = [event.payload.get("message") for event in session.events if event.kind == "agent_failed"]
+            if not told:
                 session.agent_failed(error)
-            if error.error_type == "WrongHelperFile" and not error.where:          # it ran another agent's file: no result of it
-                execution, reason = "INFRA_ERROR", f"ADAPTER_ERROR:{type(error).__name__}"
-            else:
+            if (wrong_file := _another_agents_file(adapter)) is None:
                 reason = _agent_reason(error)
+            else:                                       # the lab's own decision, also when the agent crashed: no result of this agent
+                execution, reason = "INFRA_ERROR", f"ADAPTER_ERROR:{type(error).__name__}"
+                notes.append(OTHER_AGENTS_FILE)
+                if wrong_file.message not in (*told, error.message):
+                    session.agent_failed(wrong_file)
         except _AgentExit:
             execution, reason = "INFRA_ERROR", "ADAPTER_ERROR:SystemExit"
         except Exception as error:                      # the adapter or its model failed: infrastructure, not the task
@@ -490,7 +495,7 @@ class TrialWorker:
         draft = seal(plan=plan, attempt=attempt, events=events, report=report, outcome=outcome, source=source, source_facts=facts)
         outcome_value, source_notes = outcome.model_dump(mode="json"), list(source.notes)
         oracle, asked = self.oracles.get(plan.pack_id), {}
-        if oracle is not None:
+        if oracle is not None and OTHER_AGENTS_FILE not in notes:
             asked["oracle"] = oracle, False
             try:
                 outcome_value["claims"] = oracle(draft).to_claim_score()
@@ -539,9 +544,20 @@ async def _act(adapter, session):
         raise _AgentExit from None
 
 
+def _another_agents_file(adapter) -> AgentError | None:
+    """What the loaded agent itself found: this program may have run another agent's file in place of one of this agent's.
+
+    Read from the agent's list of files, not from the error: a class that a user calls ``WrongHelperFile`` is an ordinary crash,
+    and an agent that crashed because it got the wrong file did not make a mistake.
+    """
+    clash = getattr(getattr(adapter, "_own", None), "_found", None)
+    return None if clash is None else AgentError("WrongHelperFile", clash.short)
+
+
 def _agent_reason(error: AgentError) -> str:
     """The agent's own error for the attempt: what, where, and the message, which already is without credentials."""
-    return plain_text(f"AGENT_ERROR:{error.error_type}" + (f" ({error.where})" if error.where else "") + f": {error.message}", 600)
+    return plain_text(f"AGENT_ERROR:{error.error_type}" + (f" ({error.where})" if error.where else "")
+                      + (f": {error.message}" if error.message else ""), 600)
 
 
 def _cannot_be_held(report) -> str | None:
@@ -565,7 +581,7 @@ def _json(value):
     return value.model_dump(mode="json") if hasattr(value, "model_dump") else value
 
 
-__all__ = ["Adapter", "FACTS_FORMAT", "PROJECTION", "Referee", "ScoringContext", "TrialWorker", "Verdict", "code_that_ran",
+__all__ = ["Adapter", "FACTS_FORMAT", "OTHER_AGENTS_FILE", "PROJECTION", "Referee", "ScoringContext", "TrialWorker", "Verdict", "code_that_ran",
            "kernel_digest", "mapping_digest", "versions"]
 
 

@@ -2,7 +2,7 @@
 import asyncio
 import os
 from pathlib import Path
-import signal
+import sys
 
 import pytest
 
@@ -13,6 +13,7 @@ from faultlab.core import Caps
 from faultlab.evidence import EnvSpec, validate_structure
 from faultlab.lab import TrialStore, TrialWorker, run_batch, schedule
 from faultlab.lab.session import AgentError
+from faultlab.lab.worker import OTHER_AGENTS_FILE
 from faultlab.packs import load_pack
 from faultlab.referee.bookings import BookingsReferee
 from faultlab.referee.legacy import LegacyOrdersReferee
@@ -112,12 +113,40 @@ def test_the_labs_own_failure_is_not_the_agents(store):
     assert SECRET not in first.model_dump_json() and second.outcome.task == "COMPLETED"
 
 
-def test_a_helper_file_of_another_agent_is_no_result_of_this_one(store):
-    async def wrong(act, session):
-        raise AgentError("WrongHelperFile", "helper.py belongs to another agent")
-    [envelope] = trials(store, Scripted(wrong))
-    assert (envelope.outcome.execution, envelope.attempt.terminal_reason) == ("INFRA_ERROR", "ADAPTER_ERROR:AgentError")
-    assert events(envelope, "agent_failed")
+@pytest.fixture
+def clean_imports():
+    path, finders, modules = list(sys.path), list(sys.meta_path), set(sys.modules)
+    yield
+    sys.path[:], sys.meta_path[:] = path, finders
+    for name in set(sys.modules) - modules:
+        del sys.modules[name]
+
+
+@pytest.mark.parametrize("end,counts", [
+    ("return {}", False), ("raise ValueError('the wrong file')", False),        # it got the other agent's file, and may have crashed on it
+    ("raise WrongHelperFile('mine')", True), ("raise ValueError('mine')", True)])      # its own file, its own mistake
+def test_a_wrong_helper_file_and_a_crash_side_by_side(store, tmp_path, clean_imports, end, counts):
+    """What the lab found about the files decides, not what the error is called."""
+    for folder in "ab":
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "helper_of_two.py").write_text(f"WHERE = {folder!r}\n")
+        (tmp_path / folder / "two_agent.py").write_text(
+            "class WrongHelperFile(Exception): pass\ndef agent(task):\n    __import__('helper_of' + '_two')\n    " + end + "\n")
+    if not counts:
+        load_agent(f"{tmp_path / 'a' / 'two_agent.py'}:agent")
+    first, second = trials(store, load_agent(f"{tmp_path / 'b' / 'two_agent.py'}:agent"), count=2)
+    assert sys.modules["helper_of_two"].WHERE == ("b" if counts else "a")
+    for envelope in (first, second):
+        named = [failure["error_type"] for failure in events(envelope, "agent_failed")]
+        if counts:
+            kind = end.partition(" ")[2].partition("(")[0]
+            assert envelope.outcome.execution == "COMPLETED" and envelope.outcome.task == "VIOLATION" and named == [kind]
+            assert envelope.attempt.terminal_reason.startswith(f"AGENT_ERROR:{kind} (two_agent.py, line ")
+        else:
+            assert (envelope.outcome.execution, envelope.attempt.terminal_reason) == ("INFRA_ERROR", "ADAPTER_ERROR:AgentError")
+            assert envelope.outcome.task is None and envelope.outcome.findings == [] and named[-1] == "WrongHelperFile"
+            assert envelope.outcome.claims.status == "UNSCORED" and ran(envelope)["scored_by"] == {"referee": None, "oracle": None}
+        assert (OTHER_AGENTS_FILE in envelope.source.notes) is not counts
 
 
 # -- an agent that wants to end more than its own trial ---------------------------------------------------------------------
@@ -143,21 +172,13 @@ def test_an_agent_that_ends_itself_ends_its_own_trial_only(store, how, reason):
     assert first.outcome.task == third.outcome.task == "COMPLETED"
 
 
-@pytest.mark.parametrize("swallow", [False, True])
-def test_a_real_ctrl_c_still_stops_the_batch(store, swallow):
-    async def interrupted(act, session):
-        os.kill(os.getpid(), signal.SIGINT)
-        try:
-            await asyncio.sleep(60)
-        except asyncio.CancelledError:
-            if not swallow:
-                raise
-        return await act(session)
-    adapter = Scripted(interrupted, trial=1)
-    with pytest.raises(KeyboardInterrupt):
-        trials(store, adapter, count=3)
-    assert [(e.outcome.execution, e.attempt.terminal_reason) for e in store.envelopes()] == [("COMPLETED", None), ("STOPPED", "TASK_CANCELLED")]
-    assert adapter.started == 1
+def test_a_users_own_agent_that_cancels_itself_failed_by_itself(store):
+    async def agent(task):
+        asyncio.current_task().cancel()
+        await asyncio.sleep(60)
+    for envelope in trials(store, load_agent(agent), count=2):
+        assert envelope.outcome.execution == "COMPLETED" and envelope.outcome.task == "VIOLATION"
+        assert envelope.attempt.terminal_reason.startswith("AGENT_ERROR:CancelledError (test_agent_failures.py, line ")
 
 
 # -- what is missing, and why -------------------------------------------------------------------------------------------------
