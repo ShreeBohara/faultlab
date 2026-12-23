@@ -123,6 +123,9 @@ def _total(values: list, form: str) -> str:
     return form.format(sum(known)) + ("" if len(known) == len(values) else f" in {len(known)} trials, {NOT_MEASURED} in the other {len(values) - len(known)}")
 
 
+_CRASH = 2                                             # between a false report (1) and missing proof or limits (3)
+
+
 @dataclass
 class _Point:
     """One mistake. Every trial that went wrong belongs to exactly one point."""
@@ -144,7 +147,7 @@ def _points(batch: BatchStory) -> list[_Point]:
             broken = sorted((item for item in trial.broken if not item.follows), key=lambda item: (_harm(item.rule), item.rule))
             text = trial.reason
             if trial.verdict == judge.CRASHED:
-                key, harm, title = trial.crash, 2, "The agent's own code failed"
+                key, harm, title = trial.crash, _CRASH, "The agent's own code failed"
             elif trial.verdict == judge.WRONG and broken:
                 lead = broken[0]
                 text = lead.text                       # H3 asks for different things, so its sentence tells two mistakes apart
@@ -187,7 +190,9 @@ def _to_fix(batch: BatchStory, k: int) -> list[str]:
     wrong = batch.count(*judge.MISTAKES)
     lines = ["", "## What to fix first", "",
              (f"The {wrong} trials that went wrong come" if wrong > 1 else "The trial that went wrong comes") + f" down to {len(points)} point{_s(len(points))}"
-             + (". The most harmful comes first." if len(points) > 1 else "."), ""]
+             + (". The most harmful comes first: wrong actions, false reports, crashes, missing proof and limits, giving up." if len(points) > 1 else ".")
+             + (' "Repeated" means more than once in the same case.' if any(max(Counter(case for case, _ in point.trials).values()) > 1 for point in points)
+                else ""), ""]
     for number, point in enumerate(points, 1):
         hits = Counter(case for case, _ in point.trials)
         where = ", ".join(f"{quote(batch.cases[case].scenario_id)} {count} of {len(batch.cases[case].trials)}" for case, count in hits.items())
@@ -195,7 +200,11 @@ def _to_fix(batch: BatchStory, k: int) -> list[str]:
         always = [name for name, count in point.also.items() if count == len(point.trials)]
         sometimes = [name for name in point.also if name not in always]
         also = (f" The same trials also broke: {', '.join(always)}." if always else "") + (f" Some of them also broke: {', '.join(sometimes)}." if sometimes else "")
-        lines.append(f"{number}. **{title}**: {where}. {'For example: ' if len(set(point.texts)) > 1 else ''}{point.texts[0]}{also}")
+        first = batch.cases[min(hits)].scenario_id
+        way = f" One correct way in {quote(first)}: {WAYS[batch.pack_id, first]}" if point.harm != _CRASH and (batch.pack_id, first) in WAYS else ""
+        if way and way in "".join(lines):
+            way = f" The correct way in {quote(first)} is the same as above."
+        lines.append(f"{number}. **{title}**: {where}. {'For example: ' if len(set(point.texts)) > 1 else ''}{point.texts[0]}{also}{way}")
     if k == 1:
         lines += ["", "Each case ran once, so nothing here shows whether a mistake comes back. Run with `--k 3` to see that."]
     return lines
@@ -219,6 +228,9 @@ def _how_to_read(batch: BatchStory) -> list[str]:
     return lines
 
 
+_CUT = (judge.NOT_RUN, judge.INTERRUPTED, judge.NOT_SCORED)            # trials that do not show what the agent would have done
+
+
 def _case(case: CaseStory, pack_id: str) -> list[str]:
     lines = ["", f"### {quote(case.scenario_id)}: {case.title}", "", f"Result: {outcome_text(case)}.", ""]
     lines += [f"- Planned fault: {sentence} {_happened(*times)}" for sentence, times in zip(case.faults, case.happened)] or ["- No fault was planned."]
@@ -227,8 +239,11 @@ def _case(case: CaseStory, pack_id: str) -> list[str]:
     ways: dict[tuple, list[int]] = {}
     for number, trial in enumerate(case.trials, 1):
         ways.setdefault(trial.same_way(), []).append(number)
-    for numbers in ways.values():
-        lines += _trial(case.trials[numbers[0] - 1], numbers, len(case.trials), case, pack_id)
+    went = {(repr(trial.steps), repr(trial.claims), trial.next_step, trial.proof, trial.crash, trial.unusable) for trial in case.trials if trial.verdict not in _CUT}
+    if len(went) > 1:
+        lines.append(f"- The agent did not always do the same: {len(went)} ways in {sum(trial.verdict not in _CUT for trial in case.trials)} trials.")
+    for numbers in sorted(ways.values(), key=lambda numbers: not case.trials[numbers[0] - 1].wrong):         # the failing ones first
+        lines += _trial(case.trials[numbers[0] - 1], numbers, len(case.trials), pack_id)
     return lines
 
 
@@ -240,7 +255,7 @@ def _happened(times: int, of: int) -> str:
     return "It happened in the trial." if of == 1 else f"It happened in {times} of {of} trials."
 
 
-def _trial(trial: TrialStory, numbers: list[int], of: int, case: CaseStory, pack_id: str) -> list[str]:
+def _trial(trial: TrialStory, numbers: list[int], of: int, pack_id: str) -> list[str]:
     who = f"Trial {numbers[0]}" if len(numbers) == 1 else f"Trials {', '.join(map(str, numbers[:-1]))} and {numbers[-1]} (the same each time)"
     lines = ["", f"#### {who} of {of}: {trial.verdict}"]
     if trial.reason:
@@ -253,17 +268,15 @@ def _trial(trial: TrialStory, numbers: list[int], of: int, case: CaseStory, pack
         lines += ["", _unusable(trial)]
     if broken := [item for item in trial.broken if not item.follows and item.rule not in trial.unusable_breaks]:
         lines += ["", "Broken rules:" if trial.wrong else "The checks recorded these broken rules, but they are not held against the agent:", ""]
-        often = {item.rule: number for item, number in case.broken()}
-        for item in broken:
-            count = f", {often[item.rule]} of {of}" if trial.wrong else ""
-            lines.append(f"- **{item.rule} {item.name}**{count}: {item.text} *Rule: {check(pack_id, item.rule)[1]}*")
+        lines += [f"- **{item.rule} {item.name}**: {item.text} *Rule: {check(pack_id, item.rule)[1]}*" for item in broken]
     if trial.steps:
         lines += ["", "| Reply | The agent called | It was told | What really happened |", "|---|---|---|---|"]
         lines += [f"| {step.number or '–'} | {step.asked} | {step.told} | {step.happened} |" for step in trial.steps]
     else:
         lines += ["", "The agent called no tool."]
     if trial.world:
-        lines += ["", f"When the agent stopped: {' '.join(trial.world)}" + (f" After that: {'; '.join(trial.later)}." if trial.later else "")]
+        lines += ["", f"When the agent stopped: {' '.join(trial.world)}" + (f" The agent had used {trial.used}." if trial.used else "")
+                  + (f" After that: {'; '.join(trial.later)}." if trial.later else "")]
     if trial.claims:
         lines += ["", "| The agent's report about | It said | In truth | Judgement |", "|---|---|---|---|"]
         lines += [f"| {claim.about} | {claim.said} | {claim.truth} | {'**wrong**' if claim.judged == 'wrong' else claim.judged} |"

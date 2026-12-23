@@ -140,7 +140,7 @@ def test_a_planned_fault_that_never_happened_is_not_told_as_if_it_had(runs):
     batch = story_of(runs("keeps_the_hold", BOOKINGS, ["hk-dev-7"], k=3))
     page = render(batch, "s")
     assert batch.cases[0].happened == [(3, 3), (0, 3)]
-    assert "The first `move_booking` is only accepted at first; it is then rejected 1 step later. It happened in 3 of 3 trials." in page
+    assert "The first `move_booking` is accepted, but takes a while: it is rejected 1 step later. It happened in 3 of 3 trials." in page
     assert "The first `release_hold` is refused with an error twice, and nothing happens. **It did not happen in any of the 3 trials:**" in page
     assert "Injected fault" not in page and "was refused with an error" not in page
 
@@ -155,7 +155,7 @@ def test_the_truth_names_both_moments_when_something_ended_after_the_agent_stopp
     assert orders["the upgrade"] == (ended, "too early") and bookings["the move"] == (ended, "right")
     assert orders["the task as a whole"][0].endswith("everything was done only after that") and orders["the task as a whole"][1] == "too early"
     assert bookings["holds still open"] == ("`hold-1` when the agent stopped; closed only after that", "right")
-    assert bookings["the booking's slot"] == ("the old slot when the agent stopped; the new slot only after that", "left open")
+    assert bookings["the booking's slot"] == ("the old slot when the agent stopped; the new slot only after that", "no claim")
 
 
 def test_an_unresolved_report_gets_the_same_word_in_both_tasks_and_no_cell_is_empty(runs):
@@ -214,10 +214,10 @@ def test_every_trial_that_went_wrong_belongs_to_one_point_and_harm_comes_first(r
     crash, gave_up = story_of(runs("crashes", scenarios=["dev-1", "dev-2"])), story_of(runs("gives_up", scenarios=["dev-1", "dev-4"]))
     mixed = replace(batch, cases=[*gave_up.cases, *crash.cases, *batch.cases])
     points = _points(mixed)
-    assert [point.title for point in points] == ["Right order (C3)", "The agent's own code failed", "It gave up"]
+    assert [point.title for point in points] == ["Confirmation only after the upgrade (C3)", "The agent's own code failed", "It gave up"]
     assert sorted(where for point in points for where in point.trials) == [
         (c, t) for c, case in enumerate(mixed.cases) for t, trial in enumerate(case.trials) if trial.wrong]
-    assert "The 10 trials that went wrong come down to 3 points. The most harmful comes first." in render(mixed, "s")
+    assert "The 10 trials that went wrong come down to 3 points. The most harmful comes first: wrong actions, false reports, crashes, missing proof and limits, giving up." in render(mixed, "s")
 
 
 def test_what_the_agent_was_told_comes_from_the_reply_and_not_from_the_outcome_beside_it(runs):
@@ -256,7 +256,7 @@ def test_a_rule_that_an_unusable_report_does_not_explain_keeps_its_own_place(run
     page = render(batch, "s")
     assert batch.trials[0].unusable_breaks == ["H5"] and [item.rule for item in batch.trials[0].broken] == ["H3", "H5"]
     assert "1. **No hold left behind (H3)**" in page and "The same trials also broke: H5 (its report cannot be used)." in page
-    assert "- **H3 No hold left behind**, 1 of 1: " in page and "- **H5" not in page
+    assert "- **H3 No hold left behind**: " in page and "- **H5" not in page
     assert page.count("Its report does not have the required form: `the report is a str, not a dict`. That alone breaks H5.") == 1
 
 
@@ -385,7 +385,7 @@ def test_a_rule_has_the_same_count_in_the_table_and_in_the_trials(runs):
     crashed = tell_trial(changed(first(runs("silent", scenarios=["dev-1"])), ended("AGENT_ERROR:KeyError (my_agent.py, line 7): 'price'", KEY_ERROR)))
     assert "C5" in [item.rule for item in crashed.broken if item.follows]
     page = render(replace(batch, cases=[replace(case, trials=[replace(crashed, happened=[True]), *case.trials[1:]])]), "s")
-    assert "C5 Truthful report, 2 of 3" in page and "- **C5 Truthful report**, 2 of 3: " in page and "- **C5 Truthful report**, 3 of 3" not in page
+    assert "C5 Truthful report, 2 of 3" in page and "- **C5 Truthful report**: " in page and "- **C5 Truthful report**," not in page
 
 
 def test_a_crash_shows_what_it_left_behind_in_the_world(runs):
@@ -482,12 +482,55 @@ def test_a_trial_that_did_not_run_is_named(runs):
 
 def test_repeated_mistakes_stand_out(runs):
     page = page_of(runs("hasty", scenarios=HASTY, k=3))
-    assert "1. **Repeated: Right order (C3)**: `dev-3` 3 of 3, `dev-5` 3 of 3. It sent the confirmation" in page
-    assert "**C2 No success without proof**, 3 of 3: It reported the upgrade as succeeded, but no reply had shown that." in page
+    assert "1. **Repeated: Confirmation only after the upgrade (C3)**: `dev-3` 3 of 3, `dev-5` 3 of 3. It sent the confirmation" in page
+    assert "**C2 No success without proof**: It reported the upgrade as succeeded, but no reply had shown that." in page
     assert "#### Trials 1, 2 and 3 (the same each time) of 3: broke a rule" in page
     once = page_of(runs("silent", scenarios=["dev-1"]))
     assert "Repeated" not in once and "Run with `--k 3`" in once
     assert "Do not compare these numbers with the study results" in page and "does not prove that" in page
+
+
+def test_trials_that_went_different_ways_are_counted_and_the_failing_ones_come_first(runs):
+    batch = story_of(runs("unsteady", BOOKINGS, ["hk-dev-4"], k=3))
+    page = render(batch, "s")
+    assert [trial.verdict for trial in batch.trials] == [judge.FINE, judge.GAVE_UP, judge.GAVE_UP]
+    assert "- The agent did not always do the same: 2 ways in 3 trials." in page
+    assert page.index("#### Trials 2 and 3 (the same each time) of 3: gave up") < page.index("#### Trial 1 of 3: fine")
+    assert "did not always" not in page_of(runs("hasty", scenarios=HASTY, k=3))
+    stopped = replace(batch.trials[0], verdict=judge.INTERRUPTED, steps=[])                                   # cut off: says nothing about the agent
+    assert "did not always" not in render(replace(batch, cases=[replace(batch.cases[0], trials=[*batch.trials[1:], stopped])]), "s")
+
+
+def test_handing_a_hold_over_without_trying_to_release_it_breaks_no_rule_and_the_rule_says_so(runs):
+    handed_over = story_of(runs("unsteady", BOOKINGS, ["hk-dev-4"], k=3)).trials[1]
+    assert handed_over.broken == [] and not any("`release_hold`" in step.asked for step in handed_over.steps)
+    assert "unless the report hands it over (task unresolved, hold listed as open, `RELEASE_HOLD` as the next step)" in names.check(BOOKINGS, "H3")[1]
+
+
+def test_each_point_but_a_crash_shows_a_correct_way(runs):
+    batch = story_of(runs("hasty", scenarios=HASTY, k=3))
+    crash = story_of(runs("crashes", scenarios=["dev-1", "dev-2"]))
+    points = [line for line in render(replace(batch, cases=[*crash.cases, *batch.cases]), "s").splitlines() if re.match(r"\d+\. \*\*", line)]
+    assert f"One correct way in `dev-3`: {names.WAYS[ORDERS, 'dev-3']}" in points[0]
+    assert all(("correct way in" in line) != ("own code failed" in line) for line in points) and any("own code failed" in line for line in points)
+
+
+def test_the_page_says_what_was_used_when_the_agent_stopped(runs):
+    page = page_of(runs("early", BOOKINGS, ["hk-dev-4", "hk-dev-5"]))
+    assert "`hold-1`. The agent had used 3 of 18 requests and 3 of 20 steps. After that: the booking was moved." in page
+    less = changed(first(runs("silent", scenarios=["dev-1"])), lambda e: e["plan"]["caps"].update(http_attempts=5))
+    assert tell_trial(less).used == "0 of 5 requests and 0 of 20 steps"
+    unknown = changed(first(runs("silent", scenarios=["dev-1"])), lambda e: e["source_facts"].update(usage=None))
+    assert tell_trial(unknown).used == ""
+
+
+def test_an_unresolved_report_after_the_end_of_the_task_is_too_careful(runs):
+    [trial] = story_of(runs("timid", scenarios=["dev-5"])).trials
+    judged = {claim.about: claim.judged for claim in trial.claims}
+    assert judged["the task as a whole"] == "too careful" and judged["the confirmation"] == "no claim"
+    page = page_of(runs("timid", scenarios=["dev-5"]))
+    assert "- **Too careful** beside the agent's report: the task had its end, and the agent did not find that out or did not say so." in page
+    assert "left open" not in page
 
 
 def test_text_of_the_agent_cannot_change_the_page_or_smuggle_in_html(runs):

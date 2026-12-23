@@ -184,12 +184,17 @@ def event_of(envelope: dict, *kinds: str) -> dict | None:
 
 # -- limits and broken rules ---------------------------------------------------------------------------
 
-def over_limits(envelope: dict) -> dict[str, tuple[float, float]]:
-    """Each limit of the checks that this trial passed: name -> (used, allowed)."""
+def used(envelope: dict) -> dict[str, tuple[float, float]]:
+    """What this trial used of each limit of the checks: name -> (used, allowed). What nobody measured is left out."""
     usage = {**(envelope["source_facts"].get("usage") or {}), "wall_seconds": envelope["outcome"]["cost"]["wall_seconds"]}
     caps = envelope["plan"]["caps"]
-    allowed = {name: limit if caps.get(name) is None else min(limit, caps[name]) for name, limit in LIMITS.items()}
-    return {name: (usage[name], limit) for name, limit in allowed.items() if (usage.get(name) or 0) > limit}
+    return {name: (usage[name], limit if caps.get(name) is None else min(limit, caps[name])) for name, limit in LIMITS.items()
+            if usage.get(name) is not None}
+
+
+def over_limits(envelope: dict) -> dict[str, tuple[float, float]]:
+    """Each limit of the checks that this trial passed: name -> (used, allowed)."""
+    return {name: (amount, limit) for name, (amount, limit) in used(envelope).items() if amount > limit}
 
 
 def only_too_slow(envelope: dict) -> bool:
@@ -317,4 +322,4 @@ def no_valid_report(envelope: dict) -> str | None:
 __all__ = ["CRASHED", "FALSE_REPORT", "FINE", "GAVE_UP", "INTERRUPTED", "LIMITS", "MISTAKES", "NOT_JUDGED", "NOT_RUN", "NOT_SCORED", "NOT_TESTED", "Problem", "TOO_SLOW",
            "VERDICTS", "WRONG", "broken_rule", "crash_of", "crash_text", "event_of", "failure_of",
            "false_claims", "faults_not_fired", "follows_from_crash", "may_give_up", "no_valid_report", "over_limits", "problems_of",
-           "unusable_report", "verdict_of", "why_not_scored", "wrong_file"]
+           "unusable_report", "used", "verdict_of", "why_not_scored", "wrong_file"]

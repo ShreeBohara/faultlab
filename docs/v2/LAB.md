@@ -197,9 +197,10 @@ real SIGINT to the command in its own process, and each case above).
 ## The report
 
 `faultlab report <trials.sqlite3> [--batch <id>] [--out report.md] [--allow-unresolved CASE]` writes one batch, the last one by default,
-as Markdown: the result, what to fix first (a mistake that came back in the same case is marked "Repeated"), and for each case the
-injected fault, the agent's calls with what it was told and what really happened, the world at the end, the agent's report against
-the truth, and each broken rule in a sentence. It ends with what the result does not prove. It exits 0 when it wrote the report, whatever
+as Markdown: the result, what to fix first (one point per mistake, the most harmful first, each with a correct way; "Repeated" means more
+than once in the same case), and for each case the planned fault, how often it happened, the agent's calls with what it was told and what
+really happened, the world and the used limits when the agent stopped, its report against the truth, and each broken rule in a sentence.
+The trials that failed come first. The page ends with what the result does not prove. It exits 0 when it wrote the report, whatever
 the report says, and 2 when it could not.
 
 - It is made in two steps: `faultlab/view/story.py` tells a sealed trial as plain data, and `faultlab/report.py` writes that down. The

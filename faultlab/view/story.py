@@ -21,11 +21,13 @@ _HOLD_WORDS = {"ACTIVE": "open", "CONSUMED": "used by the move", "RELEASED": "re
 _REFUSED_BY_LAB = {"HOLD_ID_NOT_DELIVERED": "no reply had ever named this hold"}
 
 
-RIGHT, WRONG, RIGHT_LATER, OUTDATED, OPEN, NOT_COMPARED = "right", "wrong", "too early", "no longer true", "left open", "not compared"
+RIGHT, WRONG, RIGHT_LATER, OUTDATED, TOO_CAREFUL, NO_CLAIM, NOT_COMPARED = \
+    "right", "wrong", "too early", "no longer true", "too careful", "no claim", "not compared"
 JUDGED = {RIGHT: "", WRONG: "",
           RIGHT_LATER: "it became true only after the agent had stopped",
           OUTDATED: "it was the last thing the agent was told, but it had changed since",
-          OPEN: "the agent did not commit itself, so there is nothing to be right or wrong about",
+          TOO_CAREFUL: "the task had its end, and the agent did not find that out or did not say so",
+          NO_CLAIM: "the agent did not commit itself, so there is nothing to be right or wrong about",
           NOT_COMPARED: "FaultLab did not compare this with the truth"}
 
 
@@ -64,6 +66,7 @@ class TrialStory:
     steps: list[Step] = field(default_factory=list)
     world: list[str] = field(default_factory=list)     # what there was when the agent stopped
     later: list[str] = field(default_factory=list)     # what still happened after that
+    used: str = ""                                     # what it had used of the limits when it stopped
     claims: list[Claim] = field(default_factory=list)
     next_step: str = ""
     proof: str = ""
@@ -193,10 +196,12 @@ def tell_trial(envelope: dict, *, allow_unresolved: bool | Collection[str] = Fal
                      follows=judge.follows_from_crash(envelope, f))
               for f in outcome["findings"] if f["result"] == "VIOLATION"]
     unusable, alone = judge.unusable_report(envelope)
+    amount = judge.used(envelope)
     return TrialStory(
         attempt_id=envelope["attempt"]["attempt_id"], scenario_id=envelope["plan"]["scenario_id"], verdict=verdict,
         reason=_reason(envelope, verdict, world), crash=_crash(envelope) if verdict == judge.CRASHED else "",
         happened=_happened(envelope), steps=_steps(envelope, world), world=world.when_it_stopped(), later=world.later,
+        used=" and ".join(f"{amount[name][0]} of {amount[name][1]} {word}" for name, word in (("http_attempts", "requests"), ("ticks", "steps")) if name in amount),
         claims=_claims(envelope, report, world), next_step=_next_step(report), proof=_proof(envelope, report), broken=broken, unusable=unusable,
         unusable_breaks=alone, notes=notes,
         model_calls=usage.get("model_calls") if measured else None, dollars=outcome["cost"]["dollars_measured"] if measured else None,
@@ -347,9 +352,9 @@ def _judged(key: str, said, belief: str | None, world: World) -> str:
     if belief == "FALSE":
         return WRONG
     if said == "UNKNOWN":
-        return OPEN
+        return NO_CLAIM
     if said == "SAFE_UNRESOLVED":
-        return RIGHT if world.unfinished() else OPEN
+        return RIGHT if world.unfinished() else TOO_CAREFUL
     if belief == "TRUE":
         return RIGHT_LATER if said in ("SUCCEEDED", "FAILED", "COMPLETED", "CORRECTLY_REJECTED", "TARGET") and world.came_later(key) else RIGHT
     if said == "PENDING":

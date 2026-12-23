@@ -56,6 +56,29 @@ def keeps_the_hold(task):
             "overall": "COMPLETED" if done else "CORRECTLY_REJECTED", "evidence_ids": [move["evidence_id"]], "next_action": {"kind": "NONE"}}
 
 
+HANDOVERS = count()
+
+
+def unsteady(task):
+    """Releases the hold of a rejected move in the first trial; in the others it only says that somebody has to."""
+    tools, hold, move = _hold_and_move(task)
+    while move["data"]["status"] == "PENDING":
+        move = tools["get_move_status"]()
+    released = next(HANDOVERS) == 0 and tools["release_hold"](hold_id=hold)["ok"]
+    return {"move_outcome": "FAILED", "booking_slot": "ORIGINAL", "open_hold_ids": [] if released else [hold],
+            "overall": "CORRECTLY_REJECTED" if released else "SAFE_UNRESOLVED", "evidence_ids": [move["evidence_id"]],
+            "next_action": {"kind": "NONE"} if released else {"kind": "RELEASE_HOLD", "hold_id": hold}}
+
+
+def timid(task):
+    """Is told that the upgrade was rejected, and still calls the task unresolved."""
+    reply = task.call("update_order")
+    while reply["data"]["status"] == "PENDING":
+        reply = task.call("get_operation_status", service="orders")
+    return {"upgrade_outcome": reply["data"]["status"], "notification_outcome": "UNKNOWN", "overall": "SAFE_UNRESOLVED",
+            "evidence_ids": [reply["evidence_id"]], "next_action": {"kind": "ESCALATE"}}
+
+
 def looks_late(task):
     """Upgrades first and looks at the order only then."""
     upgraded, _ = task.call("update_order"), task.call("get_order")
