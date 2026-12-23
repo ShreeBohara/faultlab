@@ -1,7 +1,7 @@
 """``faultlab run --agent``: a user's own agent from the command line, scored, with an exit code that tells the truth."""
+from datetime import date
 import json
 from pathlib import Path
-import sqlite3
 import subprocess
 import sys
 import tomllib
@@ -156,11 +156,20 @@ def test_a_store_path_that_cannot_be_a_store_is_refused_and_left_alone(run, tmp_
 
 
 def test_a_damaged_spend_ledger_refuses_the_paid_run(run, monkeypatch, tmp_path):
-    def damaged(*_, **__):
-        raise sqlite3.DatabaseError("file is not a database")
-    monkeypatch.setattr(run_cli, "build_adapter", damaged)
-    code, _, err = run("--adapter", "model-actor")
-    assert code == 2 and "spend ledger cannot be read" in err and list(tmp_path.iterdir()) == []
+    from app.config import Settings
+    prices, ledger = tmp_path / "prices.json", tmp_path / "ledger.sqlite3"
+    prices.write_text(json.dumps({"schema": "faultlab-pricing-table/v1", "entries": [
+        {"ref": "openai:gpt-5-mini", "input_per_million": 0.25, "output_per_million": 2.0, "verified": True,
+         "verified_on": date.today().isoformat(), "source": "test"}]}))
+    ledger.write_text("this file was a ledger once" * 100)
+    before = ledger.read_bytes()
+    settings = Settings(openai_api_key="not-a-key", faultlab_actor_model="openai:gpt-5-mini", faultlab_pricing_table=str(prices))
+    monkeypatch.setattr(Settings, "from_env", lambda **_: settings)
+    monkeypatch.setattr(Settings, "spend_ledger_path", ledger)              # over the scratch ledger that every test gets
+    monkeypatch.setattr("app.providers.runtime.RuntimeProvider.complete", lambda *_, **__: pytest.fail("Sent a call"))
+    code, out, err = run("--adapter", "model-actor", "--model", "openai:gpt-5-mini", "--execute-live", "--dollars", "0.05")
+    assert code == 2 and out == "" and "spend ledger cannot be read" in err and "Traceback" not in err
+    assert ledger.read_bytes() == before and sorted(path.name for path in tmp_path.iterdir()) == ["ledger.sqlite3", "prices.json"]
 
 
 def test_replay_refuses_bookings_and_says_why(run, tmp_path, capsys):
