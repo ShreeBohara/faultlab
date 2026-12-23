@@ -173,16 +173,19 @@ def stopped(store, tmp_path, second, how, seconds=30):
     return adapter
 
 
+@pytest.mark.parametrize("swallows", [False, True], ids=["lets it through", "swallows it"])
 @pytest.mark.parametrize("how", ["Ctrl-C", "cancelled from outside"])
-def test_an_adapter_that_swallows_the_cancellation_cannot_keep_the_batch_going(store, tmp_path, sigint, how):
-    async def swallows(act, session, waiting):
+def test_a_stop_ends_the_batch_whatever_the_adapter_makes_of_it(store, tmp_path, sigint, how, swallows):
+    async def waits(act, session, waiting):
         waiting.set()
         try:
             await asyncio.sleep(60)
         except asyncio.CancelledError:
+            if not swallows:
+                raise
             return await act(session)
 
-    adapter = stopped(store, tmp_path, swallows, how)
+    adapter = stopped(store, tmp_path, waits, how)
     assert endings(store) == [("PENDING_EVIDENCE", None), ("STOPPED", "TASK_CANCELLED")] and adapter.started == 2
     assert [a.lifecycle for a in store.attempts()] == ["TERMINAL", "TERMINAL", "READY"]
 
