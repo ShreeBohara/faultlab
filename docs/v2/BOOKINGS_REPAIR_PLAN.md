@@ -118,6 +118,14 @@ scripts, modelled on screen 3's. Study 2 would add an advice step that names an 
 has not started or was refused before acceptance (80–120 lines across effectsafe and the lab, with tests), a target on
 the give-up class, and its own Mechanic text.
 
+**Added on 2026-12-22 (the accepted text above is unchanged): the journal must be fixed first.** On bookings, the lab's journal
+keeps a write as `UNKNOWN` after `SUCCEEDED`, `FAILED` or `PENDING`, and after a hold was placed or released, because
+`TrialSession._deliver` does not look under `data`, where bookings replies carry these fields. The rule conditions read the
+journal: a rule for a pending move would never act, and `require_receipt` would refuse a correct success. So study 1 waits for
+this fix, which is made in a chat of its own ([release note, §6](../ADR_RELEASE_0_1_2026-12-21.md)). Step A also needs a test
+that the conditions hold on real bookings replies. No bookings rule has run yet, and the verdicts of the three screens are not
+affected.
+
 ## The fair test sequence (study 1)
 
 Every paid step needs the owner's OK and a declaration first. Its launcher stops before any call if the declaration,
