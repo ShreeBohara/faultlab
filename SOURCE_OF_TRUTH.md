@@ -48,12 +48,16 @@ readable.
   only when you name a referee, and exits 0 even when a trial broke a rule or was not scored.
 - **Where the code is:** the fixes and release packages 1, 2, 4 and 6 are merged in the local branch (§8). GitHub does not have
   them yet.
-  - **TO FILL AT THE MERGE:** final commit of `claude/own-agent-a97e0b`: `_______`.
+  - The last commit of package 2 is `4203b24` on `claude/own-agent-a97e0b`.
 - **Tests and CI:**
   - The new workflow runs the backend suite as a core job and five slow jobs. It also runs the September bookings tests, the
-    tests in `scripts/tests`, and install checks on Linux and macOS with Python 3.12 to 3.14. **It has not run on GitHub yet.**
-    The install check has passed on a Mac with 3.12 and 3.13 only.
-  - **TO FILL AT THE MERGE:** joint test run of all branches, passed and skipped per stage: `_______`.
+    tests in `scripts/tests`, and install checks on Linux and macOS with Python 3.12 to 3.14.
+  - **It ran on GitHub for the first time on 2026-12-22**, on a test branch with all branches of the first wave together, before
+    the last commits of packages 2 and 4. Everything on Linux passed: 3,382 backend tests (9 skipped), 208 bookings tests, 184
+    script tests, 383 frontend tests, the build, 19 browser tests, and the install check with Python 3.12, 3.13 and 3.14.
+  - The longest job took about 7 minutes; before, the backend alone took 38. The core job runs tests for about 5.6 minutes, so the
+    target of five is not reached yet.
+  - The install check on GitHub's Mac machines has not run yet, because none was free. On the owner's Mac it passed with 3.12 and 3.13.
   - GitHub was last green on 2026-12-21, at `0689c4c`, with the old workflow: backend 2,667 passed and 9 skipped; frontend 383
     unit tests, the build and 19 browser tests; research 1,110 passed and 233 skipped.
 - **Results on orders:**
@@ -100,8 +104,8 @@ The owner chose "fixes, then release" on 2026-12-21.
    - Next, at the same time, because they own different files: honest fingerprints (3), and run and report (5).
      Beside them, in its own chat: the bookings journal defect (below).
    - Then the guide (7), then the release (8).
-3. **Beside step 2: rebuild the dashboard on the new engine** (§6), starting with the audit. It waits until the owner's Mac is less
-   busy.
+3. **Beside step 2: rebuild the dashboard on the new engine** (§6), starting with the audit. The audit has started, on a branch
+   whose name begins with `claude/ui-audit`.
 4. **A small paid test: does explaining the label in the instructions work as well as the repair rule?** Proposed. It
    needs the owner's money approval first.
 5. **Bookings repair study 1** ([plan](docs/v2/BOOKINGS_REPAIR_PLAN.md), accepted 2026-11-25) waits for the result of step 4
@@ -129,7 +133,7 @@ The owner chose "fixes, then release" on 2026-12-21.
   4. Prove reuse beyond the shop (started: bookings).
   5. Make operation dependable: persistence, restarts, isolation, clean setup on another machine.
 - **Engine:**
-  - Finish Stage 1: confirm on GitHub that the core tests take under five minutes, orders checks moved out of the legacy referee, an HTTP transport,
+  - Finish Stage 1: bring the core tests under five minutes on GitHub (about 5.6 now), orders checks moved out of the legacy referee, an HTTP transport,
     exporters with Weave optional, docs v2.
   - Then Stage 2: more packs and fault families, framework adapters, Bench v1.
   - Stage 3: an effectsafe 0.1 release.
@@ -270,6 +274,8 @@ The owner chose "fixes, then release" on 2026-12-21.
 
 ## Change log (newest first)
 
+- 2026-12-22: the new workflow ran on GitHub for the first time, on a test branch; everything on Linux passed. The dashboard audit
+  started.
 - 2026-12-22: all branches of the first wave merged locally: the price check, honest runs, and release packages 1, 2, 4 and 6.
   Added the price dates, the defects to fix before the next paid study (one of them new: the bookings journal), and how a package
   is checked.

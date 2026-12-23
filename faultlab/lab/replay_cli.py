@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+from pathlib import Path
 import sys
 
 from faultlab.core import Caps, new_id
@@ -20,11 +21,18 @@ from faultlab.lab.replay import ReplayAdapter
 from faultlab.lab.store import TrialStore
 from faultlab.lab.worker import TrialWorker
 from faultlab.packs import load_pack
+from faultlab.view.reading import NotAStore, store_problem
+
+ORDERS = "orders.upgrade_then_confirm/v1"
 
 
 def load_recorded(source: str, attempt_id: str | None):
     if source.endswith(".zip"):
         _, envelopes = read_bundle(source)
+    elif not Path(source).exists():                    # opening a store creates it
+        raise NotAStore(f"There is no bundle or trial store at {source}")
+    elif problem := store_problem(source):
+        raise NotAStore(problem)
     else:
         with TrialStore(source) as store:
             envelopes = store.envelopes()
@@ -52,6 +60,11 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         recorded = load_recorded(args.source, args.attempt)
+        if recorded.plan.pack_id != ORDERS:
+            raise ValueError(f"'faultlab replay' works only for {ORDERS}. This trial is of {recorded.plan.pack_id}: replaying it can part from "
+                             "the record although nothing changed, so the result would mean nothing. Run the agent again instead")
+        if problem := store_problem(args.store):
+            raise NotAStore(problem)
         pack = load_pack(recorded.plan.pack_id)
         scenario_id = args.scenario or recorded.plan.scenario_id
         continuation = None
@@ -66,7 +79,7 @@ def main(argv=None) -> int:
             referee = LegacyOrdersReferee()
         plan = pack.plan(scenario_id, agent=recorded.plan.agent, environment=recorded.plan.environment,
                          protocol_version=recorded.plan.protocol_version, caps=recorded.plan.caps or Caps())
-    except (ValueError, KeyError) as error:
+    except (ValueError, KeyError, OSError) as error:
         print(str(error), file=sys.stderr)
         return 2
     with TrialStore(args.store) as store:

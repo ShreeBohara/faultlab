@@ -67,6 +67,11 @@ namespace, so the same payload gets the **same key in the same namespace**, in a
 - For a second real payment it is wrong: the provider drops it and reports the first one's success. Use a new namespace for each
   run that should act again, and the old one only to continue the same run.
 
+A key the journal makes is `effect-send-` and 32 hex digits, 44 characters in all. Earlier versions wrote `key-` and 32 hex digits,
+which secret scanners take for a Mailgun API key. A payload whose old key is in the file keeps that key, also under a new
+`operation_id`, so the provider still recognises the request. A new file does not know the old keys: continue an old run in its own
+file.
+
 ## Declared, but not acted on
 
 The library stores these contract fields and never uses them to decide anything:
@@ -208,6 +213,8 @@ A file carries a format number (SQLite's `PRAGMA user_version`; now `1`).
 An empty path is refused: SQLite would keep the journal in a nameless file and delete it on close. Use `":memory:"` to keep nothing
 on purpose. Versions before the number do not look at it, so do not go back to one with a file a later version has opened.
 
+Journal files, and logs of the requests, hold these keys and everything the caller sent, so they do not belong in a public repository.
+
 ## Evidence
 
 `backend/tests/v2/test_effectsafe.py`: identity equals the lab's; pinned bytes; journal before
@@ -229,8 +236,8 @@ only when its condition holds, never on a write gate; shape errors refused).
 `backend/tests/v2/test_effectsafe_no_effect_proof.py`: proof that an attempt did nothing, for every transport, and when it can be given.
 `backend/tests/v2/test_effectsafe_opening.py`: what a journal needs to be opened, and which files it opens.
 `backend/tests/v2/test_effectsafe_journal_files.py`: a journal file written by the version at `0689c4c` opens, accepts the same
-contract and continues. Contracts are compared as promises, not as text, because the order a set of words is written in changes
-from process to process.
+contract, keeps its old keys and continues. Contracts are compared as promises, not as text, because the order a set of words is
+written in changes from process to process.
 
 Not done: receipts (signed, hash-chained), approvals, connector profiles, the transports and the
 framework integrations; and the lab's broker still runs its own copy of this logic until a later

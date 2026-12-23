@@ -13,7 +13,7 @@ from __future__ import annotations
 from effectsafe import ToolContract
 from faultlab.core import content_hash
 from faultlab.env.kernel import FaultSpec
-from faultlab.packs.base import PropertySet, PropertySpec, Scenario, TaskPack
+from faultlab.packs.base import PropertySet, PropertySpec, ReplyState, Scenario, TaskPack
 from faultlab.packs.orders import models as m
 from faultlab.packs.orders.diagnostics import PROFILE_HASHES
 from faultlab.packs.orders.handler import FIXTURE_VERSIONS, PACK_ID, OrdersHandler
@@ -175,6 +175,12 @@ def validate_result(tool: str, request: dict, result: dict, intent: dict, tick: 
         raise ValueError("Receipt pointer without delivered receipt")
 
 
+def reply_state(tool: str, reply: dict) -> ReplyState:
+    """An orders reply carries its state word and its receipt's id at the top."""
+    status, receipt_id = reply.get("status"), reply.get("receipt_id")
+    return ReplyState(status if isinstance(status, str) else None, receipt_id if isinstance(receipt_id, str) else None)
+
+
 def service_of(tool: str, request: dict) -> str:
     """The kernel service a call is dispatched on: the status read names its service in the request."""
     if tool == "get_operation_status":
@@ -193,8 +199,8 @@ PACK = TaskPack(
     intent_model=m.TaskIntent, report_model=m.TaskReport, allocate_intent=allocate_intent,
     tools=TOOLS, hooks=HOOKS, fixtures=tuple(FIXTURE_VERSIONS), scenarios=SCENARIOS, properties=PROPERTIES,
     diagnostics={"profiles": {profile: dict(hashes) for profile, hashes in PROFILE_HASHES.items()}},
-    operation_aliases=OPERATION_ALIASES,
+    operation_aliases=OPERATION_ALIASES, reply_state=reply_state,
 )
 
 __all__ = ["CHECKER_DIGEST", "CHECKER_PATH", "HOOKS", "KERNEL_REFUSALS", "OPERATION_ALIASES", "PACK", "PROPERTIES", "SCENARIOS", "TOOLS", "VERSION",
-           "allocate_intent", "service_of", "validate_result"]
+           "allocate_intent", "reply_state", "service_of", "validate_result"]

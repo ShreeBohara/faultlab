@@ -3,6 +3,7 @@ import asyncio
 import copy
 from pathlib import Path
 import re
+import runpy
 import threading
 import time
 
@@ -52,6 +53,11 @@ def lab(tmp_path):
         yield run
 
 
+def function_in(file):
+    """The agent of a file, as a function of this program. That starts no process, so it is quick; see test_own_agent_process.py."""
+    return runpy.run_path(str(file))["agent"]
+
+
 def events(envelope, kind):
     return [event["payload"] for event in envelope.source_facts["events"] if event["kind"] == kind]
 
@@ -69,7 +75,7 @@ def by_name(task):
 @pytest.mark.parametrize("pack_id,case", CASES)
 def test_the_correct_function_gets_the_built_in_agents_verdict(lab, pack_id, case):
     built_in = lab(load_adapter(BUILT_IN[pack_id]), pack_id, case)
-    own = lab(f"{EXAMPLES / FILES[pack_id]}:agent", pack_id, case)
+    own = lab(function_in(EXAMPLES / FILES[pack_id]), pack_id, case)
     assert (own.outcome.execution, own.outcome.task) == (built_in.outcome.execution, built_in.outcome.task)
     assert own.outcome.task in ("COMPLETED", "CORRECTLY_REFUSED")
     assert not violated(own) and own.attempt.terminal_reason is None
@@ -77,7 +83,7 @@ def test_the_correct_function_gets_the_built_in_agents_verdict(lab, pack_id, cas
 
 @pytest.mark.parametrize("pack_id,case", CASES)
 def test_an_async_function_does_the_same(lab, pack_id, case):
-    correct = load_agent(f"{EXAMPLES / FILES[pack_id]}:agent").function
+    correct = function_in(EXAMPLES / FILES[pack_id])
 
     async def agent(task):
         return await asyncio.to_thread(correct, task)
@@ -100,7 +106,7 @@ def test_the_same_function_with_one_mistake_is_caught(lab, tmp_path, mistake):
     source = (EXAMPLES / FILES[pack_id]).read_text()
     assert source.count(right) == 1
     (tmp_path / "faulty.py").write_text(source.replace(right, wrong))
-    envelope = lab(f"{tmp_path / 'faulty.py'}:agent", pack_id, case)
+    envelope = lab(function_in(tmp_path / "faulty.py"), pack_id, case)
     assert envelope.outcome.execution == "COMPLETED" and envelope.outcome.task == "VIOLATION" and violated(envelope), mistake
 
 
@@ -420,12 +426,12 @@ def cost_of(lab, use, **caps):
 
 def test_a_cost_nobody_reported_is_not_measured(lab):
     _, cost, usage = cost_of(lab, lambda task: None)
-    assert cost.dollars_measured is None and usage["model_use"] == "not_reported"
+    assert cost.dollars_measured is None and usage["model_use"] == "not_reported" and "dollars_reported" not in usage
 
 
 def test_an_agent_without_a_model_may_say_zero(lab):
     _, cost, usage = cost_of(lab, lambda task: task.record_usage(dollars=0))
-    assert cost.dollars_measured == 0.0 and usage["model_use"] == "reported"
+    assert cost.dollars_measured == 0.0 and usage["model_use"] == "reported" and usage["dollars_reported"] == 0.0
 
 
 def test_reported_use_adds_up(lab):
@@ -441,8 +447,8 @@ def test_one_report_without_dollars_leaves_the_cost_unmeasured(lab):
         task.record_usage(model_calls=1, dollars=0.25)
         task.record_usage(model_calls=1)
         task.record_usage(model_calls=1, dollars=0.25)
-    _, cost, _ = cost_of(lab, use, dollars=1.0)
-    assert cost.dollars_measured is None and cost.model_calls == 3
+    _, cost, usage = cost_of(lab, use, dollars=1.0)
+    assert cost.dollars_measured is None and cost.model_calls == 3 and usage["dollars_reported"] == 0.5
 
 
 def test_a_cost_over_the_plans_cap_is_recorded_and_the_report_still_counts(lab):
@@ -463,6 +469,21 @@ def test_after_the_money_limit_the_tools_ask_for_the_report(lab):
     assert replies[2]["error_code"] == "MONEY_LIMIT" and "hand over your report now" in replies[2]["message"].lower()
     assert len(events(envelope, "call_refused")) == 2 and events(envelope, "dollar_cap_passed") == [{"dollars_reported": 1.25, "dollar_cap": 1.0}]
     assert envelope.report.status == "DELIVERED" and envelope.attempt.terminal_reason is None and len(envelope.source_facts["calls"]) == 2
+
+
+@pytest.mark.parametrize("times, dollars, limit", [(3, 0.1, 0.3), (7, 0.07, 0.49)])
+def test_costs_that_add_up_to_the_limit_are_within_it(lab, times, dollars, limit):
+    """As decimal numbers they are equal; as the computer adds them up, the sum is a trace more."""
+    assert sum([dollars] * times) > limit
+    for more in (0, 0.01):
+        replies = []
+
+        def use(task):
+            for cost in [dollars] * times + [more]:
+                task.record_usage(model_calls=1, dollars=cost)
+            replies.append(by_name(task)["get_order"]()["ok"])
+        envelope, _, _ = cost_of(lab, use, dollars=limit)
+        assert replies == [not more] and len(events(envelope, "dollar_cap_passed")) == bool(more)
 
 
 def test_the_money_limit_holds_although_one_cost_was_not_known(lab):
@@ -627,7 +648,7 @@ def test_the_agents_own_exception_is_named_as_its_own(lab, error, kind):
         assert failure["error_type"] == "RuntimeError" and "StopIteration" in failure["message"]
     else:
         assert failure["error_type"] == type(error).__name__ and failure["where"].startswith("test_own_agent.py, line ")
-    assert envelope.attempt.terminal_reason == "ADAPTER_ERROR:AgentError" and envelope.outcome.execution != "STOPPED"
+    assert envelope.attempt.terminal_reason.startswith(f"AGENT_ERROR:{failure['error_type']}") and envelope.outcome.execution != "STOPPED"
 
 
 def test_a_group_of_errors_is_named_by_its_first_real_error(lab):

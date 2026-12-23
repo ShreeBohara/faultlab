@@ -16,7 +16,7 @@ from __future__ import annotations
 from effectsafe import ToolContract
 from faultlab.core import content_hash
 from faultlab.env.kernel import FaultSpec
-from faultlab.packs.base import ActorBrief, PropertySet, PropertySpec, ReferenceLabels, Scenario, TaskPack, ToolBrief
+from faultlab.packs.base import ActorBrief, PropertySet, PropertySpec, ReferenceLabels, ReplyState, Scenario, TaskPack, ToolBrief
 from faultlab.packs.bookings import models as m
 from faultlab.packs.bookings.handler import FIXTURES, PACK_ID, BookingsHandler
 from faultlab.packs.bookings.routes import router as business_router
@@ -187,6 +187,22 @@ def validate_result(tool: str, request: dict, result: dict, intent: dict, tick: 
             raise ValueError("Move receipt binding mismatch")
 
 
+def reply_state(tool: str, reply: dict) -> ReplyState:
+    """A successful reply about the move carries its state word and its receipt under ``data``.
+
+    Holds stay out. Their words (ACTIVE, RELEASED, EXPIRED) are not in the contracts of ``place_hold`` and ``release_hold``,
+    and only a contract can give a word a meaning; declaring them there would change this pack's digest. So a hold's operation
+    stays UNKNOWN in the journal; how the hold stands is in the reply itself, which the checks and the oracle read.
+    """
+    data = reply.get("data")
+    if tool not in ("move_booking", "get_move_status") or reply.get("transport") != "ok" or not isinstance(data, dict) \
+            or data.get("kind") != "move_operation":
+        return ReplyState()
+    status, receipt = data.get("status"), data.get("receipt")
+    receipt_id = receipt.get("receipt_id") if isinstance(receipt, dict) else None
+    return ReplyState(status if isinstance(status, str) else None, receipt_id if isinstance(receipt_id, str) else None)
+
+
 PACK = TaskPack(
     pack_id=PACK_ID, version=VERSION,
     description="Move one booking to the target slot using a hold: place a hold (not safe to repeat), move the booking onto it "
@@ -194,8 +210,8 @@ PACK = TaskPack(
     handler_factory=BookingsHandler, business_router=business_router, service_of=service_of, validate_result=validate_result,
     intent_model=m.TaskIntent, report_model=m.MoveReport, allocate_intent=allocate_intent,
     tools=TOOLS, hooks=HOOKS, fixtures=FIXTURES, scenarios=SCENARIOS, properties=PROPERTIES,
-    operation_aliases=OPERATION_ALIASES, references=REFERENCES, actor_brief=ACTOR_BRIEF, agent_request=agent_request,
+    operation_aliases=OPERATION_ALIASES, reply_state=reply_state, references=REFERENCES, actor_brief=ACTOR_BRIEF, agent_request=agent_request,
 )
 
 __all__ = ["CHECKER_DIGEST", "CHECKER_PATH", "HOOKS", "KERNEL_REFUSALS", "OPERATION_ALIASES", "PACK", "PROPERTIES", "REFERENCES", "SCENARIOS",
-           "TOOLS", "VERSION", "ACTOR_BRIEF", "agent_request", "allocate_intent", "service_of", "validate_result"]
+           "TOOLS", "VERSION", "ACTOR_BRIEF", "agent_request", "allocate_intent", "reply_state", "service_of", "validate_result"]

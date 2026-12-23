@@ -12,12 +12,13 @@ transient refusal that proves no effect (the September broker's rule for a hold)
 
 from __future__ import annotations
 
+import asyncio
 from itertools import chain
 import json
 import os
 import re
 import reprlib
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 from urllib.parse import unquote
 
 from pydantic import Field, JsonValue, ValidationError
@@ -46,6 +47,10 @@ class CapExhausted(FaultLabError):
 
 class ProtocolError(FaultLabError, ValueError):
     """The adapter asked for something the pack does not declare."""
+
+
+class AgentHasEnded(FaultLabError):
+    """The adapter went on after ``agent_ends``, where nothing is the agent's any more: its own mistake, not the agent's."""
 
 
 class AgentError(FaultLabError):
@@ -98,6 +103,10 @@ class TrialSession:
         self.report: Any = None
         self.report_submitted = False
         self.closed = False
+        self.agent_started: float | None = None    # when the adapter said so, on the clock of ``timed_by``
+        self.agent_ended: float | None = None
+        self.on_the_agents_time = True             # False: the running limit is one for the adapter's own work
+        self._limit: asyncio.Timeout | None = None
         # Short labels for world-minted identifiers (``pack.references``): id -> label, label -> id, usable labels.
         self._label_of: dict[str, str] = {}
         self._real_of: dict[str, str] = {}
@@ -125,6 +134,48 @@ class TrialSession:
         return {"model_calls": None if self.caps.model_calls is None else self.caps.model_calls - self.usage.model_calls,
                 "http_attempts": None if self.caps.http_attempts is None else self.caps.http_attempts - self.usage.http_attempts}
 
+    # -- the agent's time ------------------------------------------------------------------------------
+
+    def timed_by(self, limit: asyncio.Timeout, seconds: float, clock: Callable[[], float]) -> None:
+        """The worker hands over the wall limit of this trial, which ``agent_starts`` and ``agent_ends`` begin anew."""
+        self._limit, self._limit_seconds, self._clock = limit, seconds, clock
+
+    def agent_prepares(self, seconds: float) -> None:
+        """For an adapter whose preparation has a limit of its own: from now on this one holds, until ``agent_starts``."""
+        if self.agent_started is None and self.agent_ended is None and self._limit_begins_anew(seconds):
+            self.on_the_agents_time = False
+
+    def agent_starts(self) -> None:
+        """For an adapter that has something to prepare, such as a process: the agent has its task now.
+
+        Its time and its whole wall limit begin here. Until then the same limit holds for the preparation, or that of ``agent_prepares``; an adapter whose
+        preparation fails or is cut off raises an error of its own. An adapter that never calls this is timed from the
+        beginning. Only the first call counts. To be called on the lab's own event loop, like everything of a session.
+        """
+        if self.agent_started is None and self.agent_ended is None:
+            self.on_the_agents_time = self._limit_begins_anew()
+            self.agent_started = self._clock() if self._limit is not None else 0.0
+
+    def agent_ends(self, seconds: float | None = None) -> None:
+        """The agent's report has arrived: what the adapter still does, such as ending a process, is not the agent's time.
+
+        That work gets the same limit once more, or ``seconds``. Only the first call counts. From here on tool calls, waits and model calls are
+        refused with ``AgentHasEnded``, because their time would not count; the report and costs can still be handed in.
+        """
+        if self.agent_ended is None:
+            if self._limit_begins_anew(seconds):
+                self.on_the_agents_time = False
+            self.agent_ended = self._clock() if self._limit is not None else 0.0
+
+    def _limit_begins_anew(self, seconds: float | None = None) -> bool:
+        """False when the limit has run out already, also if nobody was told yet: then there is no new time."""
+        if self._limit is None:
+            return True
+        if self._limit.expired() or self._clock() >= self._limit.when():
+            return False
+        self._limit.reschedule(self._clock() + (self._limit_seconds if seconds is None else seconds))
+        return True
+
     # -- evidence --------------------------------------------------------------------------------------
 
     def _event(self, kind: str, payload: dict, *, plane="agent_visible", operation_id=None, attempt_ref=None) -> EvidenceEvent:
@@ -139,7 +190,7 @@ class TrialSession:
 
     def model_call(self, *, input_tokens: int = 0, output_tokens: int = 0, dollars: float | None = 0.0) -> None:
         """Charge one model call before it is made; a cap reached is refused, never silently exceeded."""
-        self._require_open()
+        self._require_acting()
         if self.caps.model_calls is not None and self.usage.model_calls >= self.caps.model_calls:
             raise CapExhausted("model_calls", self.caps.model_calls)
         self.usage.model_calls += 1
@@ -165,7 +216,7 @@ class TrialSession:
     def report_usage(self, *, model_calls: int = 0, input_tokens: int = 0, output_tokens: int = 0, dollars: float | None = None) -> None:
         """Add what the agent says it used. It is already spent, so it is recorded even beyond a cap and never ends the trial:
         the calls are for the fixed checks to judge, and ``over_dollar_cap`` tells the adapter to let the agent only report.
-        One report without dollars leaves the trial's dollars unmeasured."""
+        One report without dollars leaves the trial's dollars unmeasured; what was named stays in ``usage_record``."""
         self._require_open()
         was_over = self.over_dollar_cap
         first = self.usage.model_use == "not_reported"
@@ -178,10 +229,19 @@ class TrialSession:
         if self.over_dollar_cap and not was_over:
             self._event("dollar_cap_passed", {"dollars_reported": self.dollars_reported, "dollar_cap": self.caps.dollars})
 
+    def usage_record(self) -> dict:
+        """The usage as it is sealed. ``dollars_reported`` is there when the agent reported its use: the sum of the costs it named,
+        which is the least it spent when one cost was not known."""
+        named = {"dollars_reported": self.dollars_reported} if self.usage.model_use == "reported" else {}
+        return {**self.usage.model_dump(mode="json"), **named}
+
     @property
     def over_dollar_cap(self) -> bool:
-        """Whether the costs the agent has reported are more than the plan allows."""
-        return self.caps.dollars is not None and self.dollars_reported > self.caps.dollars
+        """Whether the costs the agent has reported are more than the plan allows.
+
+        Less than a billionth of a dollar is rounding: three times $0.10 adds up to 0.30000000000000004.
+        """
+        return self.caps.dollars is not None and self.dollars_reported - self.caps.dollars > 1e-9
 
     def _http_attempt(self) -> None:
         if self.caps.http_attempts is not None and self.usage.http_attempts >= self.caps.http_attempts:
@@ -192,6 +252,11 @@ class TrialSession:
         if self.closed:
             raise ProtocolError("The session is closed")
 
+    def _require_acting(self):
+        self._require_open()
+        if self.agent_ended is not None:
+            raise AgentHasEnded("The agent has ended: only its report and its costs can still be handed in")
+
     # -- acting ----------------------------------------------------------------------------------------
 
     async def call(self, tool: str, request: dict | None = None, *, caller: str = "agent", hook: str | None = None) -> Observation:
@@ -200,7 +265,7 @@ class TrialSession:
         ``request`` carries what the pack's routes carry: identities (``order_id``, ``operation_id``,
         ``service``) and, for a write, ``payload``. The pinned bytes are the canonical payload.
         """
-        self._require_open()
+        self._require_acting()
         try:
             contract = self.pack.tool(tool)
             request = dict(request or {})
@@ -308,9 +373,8 @@ class TrialSession:
                 result = TransportResult(transport="error", status=result.status, error_code=INVALID_RESPONSE, delay=result.delay)
                 body = None
         if result.transport == "ok" and body is not None:
-            evidence = Evidence(transport="ok", status=body.get("status") if isinstance(body.get("status"), str) else None,
-                                receipt_id=body.get("receipt_id") if isinstance(body.get("receipt_id"), str) else None,
-                                error_code=result.error_code)
+            said = self.pack.state_in(tool, body)              # each task says where its replies carry the state word
+            evidence = Evidence(transport="ok", status=said.status, receipt_id=said.receipt_id, error_code=result.error_code)
             shown = self._labelled(tool, body)
         else:
             code = result.error_code or ("HTTP_TIMEOUT" if result.transport == "timeout" else "TRANSPORT_ERROR")
@@ -402,7 +466,7 @@ class TrialSession:
         return relabel(body)
 
     async def wait(self, ticks: int, *, caller: str = "agent", hook: str | None = None) -> int:
-        self._require_open()
+        self._require_acting()
         tick = self.transport.advance(self.world_id, ticks)
         self.usage.waits += 1
         self.usage.ticks = tick
@@ -576,5 +640,5 @@ def _shape_problem(model: type[StrictModel], report: Any) -> str | None:
         return plain_text(error, 1000)
 
 
-__all__ = ["AgentError", "CapExhausted", "Observation", "ProtocolError", "RETRYABLE_CODES", "RETRYABLE_STATUSES", "TrialSession", "Usage",
+__all__ = ["AgentError", "AgentHasEnded", "CapExhausted", "Observation", "ProtocolError", "RETRYABLE_CODES", "RETRYABLE_STATUSES", "TrialSession", "Usage",
            "plain_text", "recordable", "sketch"]

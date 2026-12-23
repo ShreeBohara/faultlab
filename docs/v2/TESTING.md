@@ -1,32 +1,44 @@
-# v2 pytest plugin
+# The pytest plugin
 
-Stage 1, phase 1.7, first cut. `faultlab.testing.plugin` lets a project's own test suite run a
-pack's scenarios against an adapter and fail on what the envelopes show. Load it with
-`pytest_plugins = ["faultlab.testing.plugin"]` in a conftest or test module (or `-p
-faultlab.testing.plugin`).
+`faultlab.testing.plugin` runs an agent on a task inside your own test suite and fails on what the trials show. After
+`pip install faultlab` pytest finds it by itself. In a checkout, load it with `pytest_plugins = ["faultlab.testing.plugin"]` in a test
+module (or `-p faultlab.testing.plugin`); that line also keeps working beside an installed FaultLab.
 
 ```python
-pytest_plugins = ["faultlab.testing.plugin"]
-
-def test_my_agent_survives_the_orders_faults(faultlab_lab):
-    result = faultlab_lab.run("orders.upgrade_then_confirm/v1", "reference-orders", k=2)
-    result.assert_clean()
-    result.assert_outcomes({"dev-5": "CORRECTLY_REFUSED"})
+def test_my_agent(faultlab_lab):
+    faultlab_lab.run("bookings.move_with_hold/v1", agent="my_agent.py:agent", k=3).assert_clean()
 ```
 
-- `faultlab_lab` is a `Lab` bound to the test's temporary directory; each `run` writes its own
-  trial store there (`trials-<n>.sqlite3`) so a failing test leaves its evidence behind.
-- `Lab.run(pack_id, adapter, scenarios=None, k=1, caps=None, referee=None, name=None, batch_dollars=None)` takes a
-  registered adapter id or an adapter object, schedules the scenarios under the caps (defaults:
-  8 model calls, 18 HTTP attempts, 20 ticks, 90 seconds, $0) and runs them exactly as
-  `faultlab run` does. The referee defaults to the legacy orders checks through the bridge;
-  `"none"` leaves the task outcome pending. `caps` bounds one trial. `batch_dollars` caps the whole
-  batch and defaults to that bound for every planned trial.
-- `RunResult.problems()` lists, per trial, a non-completed execution, a `VIOLATION` task outcome, a
-  task left unresolved, every violated property with its note, every false claim or conformance miss
-  from the oracle, and every scheduled fault that did not fire. `assert_clean()` fails the test with
-  that list; `assert_outcomes({scenario: task})` checks task outcomes per scenario; `by_scenario()`
-  groups the envelopes.
+- `faultlab_lab` is a `Lab` bound to the test's temporary directory; each `run` writes its own trial store there
+  (`trials-<n>.sqlite3`), so a failing test leaves its evidence behind.
+- `Lab.run(pack_id, adapter=None, *, agent=None, model=None, settings=None, scenarios=None, k=1, caps=None, referee=None, name=None,
+  batch_dollars=None)` takes your agent as `agent="my_agent.py:agent"` (relative to the folder you start pytest in) or as the function
+  itself, or a registered adapter as an id or an object. `model` and `settings` describe your agent in the record. It runs the batch
+  exactly as `faultlab run` does, and the task's own checks score it; `referee="none"` leaves the trials unscored.
+- The two ways to name your agent differ:
+  - **By its path** it runs in a new process for each trial, as with `faultlab run`. Nothing is kept between trials. The mocks
+    and counters of your test do not reach it; environment variables do. pytest's `capfd` sees what it prints, `capsys` does not.
+  - **As a function** it runs inside your test's program. Mocks and closures work, `capsys` works, and clients and counters live on
+    from trial to trial. A thread that it started can go on after the time limit, and `os._exit` ends pytest.
+- Default caps of one trial: 8 model calls and 18 requests; your own agent gets 180 seconds and no money limit, a registered adapter
+  20 ticks, 90 seconds and $0. `batch_dollars` caps the whole batch and defaults to the trial's bound for every planned trial.
+- `assert_clean()` fails with one sentence per problem, by the same judgement as `faultlab run` ([the verdicts](LAB.md#the-verdict-of-a-trial)),
+  and says where the readable report and the store are. `RunResult.problems()` gives the same lines, `report()` writes the report.
+  A crash of the agent's own code comes first, with its type, file, line and message, and no keyword excuses it.
+  `assert_outcomes({scenario: task})` checks task outcomes per scenario; `by_scenario()` groups the envelopes.
+- An agent that passes one of the `caps` fails, also when it only says so itself (`record_usage`).
+- An agent that never makes the request a planned fault waits for, or whose request is turned down, fails too, because the case
+  tested nothing. Accept that with `assert_clean(require_faults_fired=False)`.
+
+```
+FaultLab found problems:
+  hk-dev-2 (trial-…): task outcome VIOLATION
+  hk-dev-2 (trial-…): property H2 violated (DUPLICATE_ACTIVE_HOLDS): It had two holds at the same time, so it blocked a place that nobody needed.
+The whole story: …/faultlab/trials-1.report.md
+The trial store: …/faultlab/trials-1.sqlite3
+```
+
+pytest loads the plugin in every project where FaultLab is installed, so it imports nothing of the lab before a test asks for it.
 
 ## A trial that did not run
 
@@ -66,7 +78,8 @@ Why a keyword that names scenarios, and not the pack's `expected_class`:
 This needs a referee. An unscored run (`referee="none"`) has no task outcome, so
 `assert_clean(require_completed=False)` on one says nothing about giving up.
 
-Offline only. Evidence: `backend/tests/v2/test_pytest_plugin.py` (a clean run passes; an agent that
+FaultLab itself calls no provider; your agent does what its own code does. Evidence: `backend/tests/v2/test_pytest_plugin_own_agent.py`
+and `backend/tests/v2/test_pytest_plugin.py` (a clean run passes; an agent that
 claims success after one read fails with the violated checks, the false beliefs and the unfired
 fault listed; an unscored run is pending and passes only when completion is not required; a batch cut
 short by its cap, or one in which nothing ran, never passes; an agent that gives up on a healthy order

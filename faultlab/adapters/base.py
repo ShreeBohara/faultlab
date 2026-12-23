@@ -2,20 +2,19 @@
 
 An adapter is reviewed code with an identity: an id, a version, the model it runs (or none), and
 the digest of its own source file, so a plan can name it (``AgentManifest``) and an envelope can
-record exactly what acted (``ExecutionIdentity.adapter_digest``). ``act(session)`` is the whole
+record exactly what acted (``ExecutionIdentity.adapter_digest``; the worker adds the files the adapter imports). ``act(session)`` is the whole
 contract: the adapter may call the pack's tools, wait, charge model calls and hand back one report
 through the session, and nothing else. Request data never chooses an adapter; the registry does.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
-import sys
 from typing import Any
 
 from pydantic import Field
 
-from faultlab.core import Digest, StrictModel, file_digest
+from faultlab.core import Digest, StrictModel
+from faultlab.core.digests import LOADED
 from faultlab.evidence.models import AgentManifest
 
 NO_MODEL = "deterministic/none"
@@ -36,6 +35,10 @@ class BaseAdapter:
 
     spec: AdapterSpec
 
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        LOADED.source(cls.__module__)                  # read the file now, while Python is loading it, not when a trial asks
+
     @property
     def adapter_id(self) -> str:
         return self.spec.adapter_id
@@ -45,9 +48,10 @@ class BaseAdapter:
         return self.spec.version
 
     @property
-    def digest(self) -> str:
-        module = sys.modules[type(self).__module__]
-        return file_digest(Path(module.__file__))
+    def digest(self) -> str | None:
+        """The sha256 of the adapter's file as it was loaded; None for one without a file, such as a class typed into a notebook."""
+        source = LOADED.source(type(self).__module__)
+        return None if source is None else source.sha256
 
     def manifest(self) -> AgentManifest:
         """What a plan records about this adapter before admission."""

@@ -38,6 +38,11 @@ Security = "https://github.com/ShreeBohara/faultlab/security/advisories"
 [project.scripts]
 faultlab = "faultlab.__main__:main"
 
+# pytest finds the plugin by itself after an install. Its name is the module's own path on purpose: then pytest knows it is the
+# same plugin when a project also says ``pytest_plugins = ["faultlab.testing.plugin"]``, instead of refusing to load it twice.
+[project.entry-points.pytest11]
+"faultlab.testing.plugin" = "faultlab.testing.plugin"
+
 [tool.hatch.version]
 path = "faultlab/__init__.py"
 
@@ -51,6 +56,9 @@ include = [
 ]
 exclude = [
   "/faultlab/research",                                      # needs backend/app; not part of 0.1
+  "/faultlab/adapters/model_actor.py",                       # the three paid adapters need backend/app too, and an install
+  "/faultlab/adapters/pack_actor.py",                        # does not offer them (REPOSITORY_ONLY in adapters/registry.py)
+  "/faultlab/adapters/claude_agent.py",
   "/taskpacks/bookings_move_with_hold/acceptance.py",        # repository tools of the September task
   "/taskpacks/bookings_move_with_hold/order_guard.py",
 ]

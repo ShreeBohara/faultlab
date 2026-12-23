@@ -71,7 +71,7 @@ def sigint():
 
 
 def command(tmp_path, adapter_id):
-    return ["run", "--store", str(tmp_path / "trials.sqlite3"), "--pack", PACK_ID, "--adapter", adapter_id, "--referee", "legacy",
+    return ["run", "--store", str(tmp_path / "trials.sqlite3"), "--pack", PACK_ID, "--adapter", adapter_id, "--referee", "legacy", "--json",
             "--scenario", "dev-1", "--scenario", "dev-5", "--k", "2"]
 
 
@@ -144,18 +144,88 @@ def endings(store):
     return [(e.outcome.execution, e.attempt.terminal_reason) for e in store.envelopes()]
 
 
-def test_an_adapter_that_swallows_the_cancellation_cannot_keep_the_batch_going(store, tmp_path):
-    async def swallows(act, session):
-        asyncio.current_task().cancel()                         # what asyncio.run does on Ctrl-C
+async def interrupted(run, how, waiting):
+    """Runs a batch that is stopped while its adapter waits: by a real Ctrl-C, or by somebody's own program that cancels its task."""
+    batch = asyncio.current_task() if how == "Ctrl-C" else asyncio.create_task(run())
+
+    async def stop():
+        await waiting.wait()
+        os.kill(os.getpid(), signal.SIGINT) if how == "Ctrl-C" else batch.cancel()
+    stopper = asyncio.create_task(stop())
+    try:
+        await (run() if how == "Ctrl-C" else batch)
+    finally:
+        await stopper
+
+
+def stopped(store, tmp_path, second, how, seconds=30):
+    """A batch of three whose second trial is stopped while it is in ``second(act, session, waiting)``."""
+    waiting = asyncio.Event()
+
+    async def acts(act, session):
+        return await second(act, session, waiting)
+    adapter = ScriptedAdapter(acts)
+    worker = TrialWorker(store=store, database_dir=tmp_path / "worlds")
+    batch_id = batch_of_three(store, adapter)
+    with pytest.raises(KeyboardInterrupt if how == "Ctrl-C" else asyncio.CancelledError) as caught:
+        asyncio.run(asyncio.wait_for(interrupted(lambda: run_batch(store, batch_id, worker, adapter), how, waiting), seconds))
+    assert "sealed as STOPPED" in str(caught.value.__context__ if how == "Ctrl-C" else caught.value)
+    return adapter
+
+
+@pytest.mark.parametrize("swallows", [False, True], ids=["lets it through", "swallows it"])
+@pytest.mark.parametrize("how", ["Ctrl-C", "cancelled from outside"])
+def test_a_stop_ends_the_batch_whatever_the_adapter_makes_of_it(store, tmp_path, sigint, how, swallows):
+    async def waits(act, session, waiting):
+        waiting.set()
         try:
             await asyncio.sleep(60)
         except asyncio.CancelledError:
+            if not swallows:
+                raise
             return await act(session)
 
-    adapter = ScriptedAdapter(swallows)
-    with pytest.raises(asyncio.CancelledError, match="sealed as STOPPED"):
-        drive(store, tmp_path, adapter)
+    adapter = stopped(store, tmp_path, waits, how)
     assert endings(store) == [("PENDING_EVIDENCE", None), ("STOPPED", "TASK_CANCELLED")] and adapter.started == 2
+    assert [a.lifecycle for a in store.attempts()] == ["TERMINAL", "TERMINAL", "READY"]
+
+
+@pytest.mark.parametrize("how", ["Ctrl-C", "cancelled from outside"])
+def test_a_stop_waits_until_the_adapter_has_closed_and_counted_its_call(store, tmp_path, sigint, how):
+    closed = []
+
+    async def pays(act, session, waiting):
+        waiting.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:                          # as the model adapters do: the call may have been charged
+            await asyncio.sleep(0.2)
+            session.model_call(input_tokens=11, output_tokens=7, dollars=None)
+            closed.append(len(store.envelopes()))
+            raise
+
+    stopped(store, tmp_path, pays, how)
+    assert closed == [1]                                        # closed before its trial was sealed
+    cost = store.envelopes()[1].outcome.cost
+    assert (cost.model_calls, cost.input_tokens, cost.output_tokens, cost.dollars_measured) == (1, 11, 7, None)
+    assert endings(store)[1] == ("STOPPED", "TASK_CANCELLED")
+
+
+@pytest.mark.parametrize("swallows", [False, True])
+def test_an_agent_that_cancels_itself_stops_nobody_else(store, tmp_path, swallows):
+    async def cancels_itself(act, session):
+        asyncio.current_task().cancel()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            if not swallows:
+                raise
+        return await act(session)
+
+    adapter = ScriptedAdapter(cancels_itself)
+    assert len(drive(store, tmp_path, adapter)) == adapter.started == 3
+    own = ("PENDING_EVIDENCE", None) if swallows else ("INFRA_ERROR", "ADAPTER_ERROR:CancelledError")
+    assert endings(store) == [("PENDING_EVIDENCE", None), own, ("PENDING_EVIDENCE", None)]
 
 
 def test_a_cancellation_inside_the_adapter_is_its_own_failure_and_the_batch_goes_on(store, tmp_path):

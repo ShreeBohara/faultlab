@@ -1,7 +1,9 @@
 """Loading a user's agent: the file they name, its neighbours, its identity, and a clear message when it cannot work."""
+import asyncio
 import functools
 from hashlib import sha256
 import importlib
+import itertools
 from pathlib import Path
 import re
 import subprocess
@@ -11,7 +13,12 @@ import textwrap
 import pytest
 
 from faultlab.agents import AgentLoadError, load_agent
+from faultlab.core import Caps
+from faultlab.evidence import EnvSpec, TrialAttempt, plan_hash
+from faultlab.lab import TrialStore, TrialWorker
+from faultlab.packs import load_pack
 
+ORDERS = "orders.upgrade_then_confirm/v1"
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -22,6 +29,22 @@ def same_interpreter_afterwards():
     sys.path[:], sys.meta_path[:] = path, finders
     for name in set(sys.modules) - modules:
         del sys.modules[name]
+
+
+@pytest.fixture
+def said(tmp_path):
+    """``said(adapter)``: what the agent returns in a trial. An agent named by its path only runs in one."""
+    with TrialStore(tmp_path / "trials.sqlite3") as store:
+        numbers = itertools.count()
+
+        def run(adapter):
+            plan = load_pack(ORDERS).plan("dev-1", agent=adapter.manifest(), environment=EnvSpec(kind="simulator"), protocol_version="test",
+                                          caps=Caps(http_attempts=18, model_calls=8, dollars=0.0, wall_seconds=60))
+            attempt = TrialAttempt(attempt_id=f"trial-{next(numbers)}", plan_hash=plan_hash(plan), lifecycle="READY")
+            envelope = asyncio.run(TrialWorker(store=store, database_dir=tmp_path / "worlds").run(plan, attempt, adapter))
+            assert envelope.attempt.terminal_reason is None, [event["payload"] for event in envelope.source_facts["events"]]
+            return envelope.source_facts["report"]["values"]
+        yield run
 
 
 def write(folder, name, text):
@@ -87,7 +110,7 @@ def test_what_cannot_work_is_said_clearly(tmp_path, monkeypatch, target, words):
         assert sys.path == path and set(sys.modules) == modules
 
 
-def test_a_file_may_import_its_neighbours_also_later(tmp_path):
+def test_a_file_may_import_its_neighbours_also_later(tmp_path, said):
     write(tmp_path, "faultlab_test_neighbour.py", "VALUE = 1\n")
     write(tmp_path, "faultlab_test_later.py", "VALUE = 2\n")
     path = write(tmp_path, "my_agent.py", """
@@ -96,45 +119,39 @@ def test_a_file_may_import_its_neighbours_also_later(tmp_path):
             import faultlab_test_later
             return {"values": [VALUE, faultlab_test_later.VALUE]}
     """)
-    assert load_agent(f"{path}:agent").function(None) == {"values": [1, 2]}
+    assert said(load_agent(f"{path}:agent")) == [1, 2]
 
 
-def test_a_file_named_like_an_installed_module_does_not_replace_it(tmp_path):
-    path = write(tmp_path, "pydantic_core.py", """
-        import pydantic_core
+def test_a_file_named_like_an_installed_module_does_not_replace_it(tmp_path, said):
+    path = write(tmp_path, "pytest.py", """
+        import pytest
         def agent(task):
-            return pydantic_core.__version__
+            return {"values": [pytest.__version__, pytest.__file__ != __file__]}
     """)
-    import pydantic_core
-    del sys.modules["pydantic_core"]                     # so that the import below really has to look for it
-    try:
-        assert load_agent(f"{path}:agent").function(None) == pydantic_core.__version__
-        assert Path(sys.modules["pydantic_core"].__file__).parent != tmp_path
-    finally:
-        sys.modules["pydantic_core"] = pydantic_core
+    assert said(load_agent(f"{path}:agent")) == [pytest.__version__, True]
 
 
 TOP = """
     from faultlab_test_tools import NAME
-    def agent(task): return NAME
+    def agent(task): return {"values": NAME}
 """
 INSIDE = """
     def agent(task):
         from faultlab_test_tools import NAME
-        return NAME
+        return {"values": NAME}
 """
 BY_NAME = """
     import importlib
-    def agent(task): return importlib.import_module("faultlab_test_tools").NAME
+    def agent(task): return {"values": importlib.import_module("faultlab_test_tools").NAME}
 """
 HELPER = """
     from faultlab_test_helper_{folder} import NAME
-    def agent(task): return NAME
+    def agent(task): return {"values": NAME}
 """
 PACKAGE = """
     def agent(task):
         from faultlab_test_kit import answer
-        return answer()
+        return {"values": answer()}
 """
 
 
@@ -152,36 +169,33 @@ def two_versions(tmp_path, code):
 
 
 @pytest.mark.parametrize("code", [TOP, INSIDE, BY_NAME, HELPER, PACKAGE])
-@pytest.mark.parametrize("used_first", [True, False])
-def test_same_named_helpers_of_two_agents_are_refused_not_mixed_up(tmp_path, code, used_first):
-    one, two = two_versions(tmp_path, code)
-    first = load_agent(f"{one}:agent")
-    if used_first:
-        assert first.function(None) == "a"
+def test_same_named_helpers_of_two_agents_are_never_mixed_up(tmp_path, said, code):
+    """Each trial has a process of its own, so two versions of an agent can run in turn."""
+    one, two = (load_agent(f"{path}:agent") for path in two_versions(tmp_path, code))
+    assert [said(agent) for agent in (one, two, one)] == ["a", "b", "a"] and one.own_files != two.own_files
+
+
+def test_same_named_helpers_of_two_functions_are_refused_not_mixed_up(tmp_path):
+    """Functions share this program, where Python keeps one module per name."""
+    write(tmp_path / "a", "faultlab_test_agent.py", INSIDE)
+    write(tmp_path / "b", "faultlab_test_other.py", INSIDE)
+    for folder in "ab":
+        write(tmp_path / folder, "faultlab_test_tools.py", f"NAME = {folder!r}\n")
+    first = load_agent(imported(tmp_path / "a"))
     with pytest.raises(AgentLoadError) as caught:
-        load_agent(f"{two}:agent")
+        load_agent(imported(tmp_path / "b", module="faultlab_test_other"))
     words = str(caught.value)
     assert str(tmp_path / "a" / "faultlab_test_tools.py") in words and str(tmp_path / "b" / "faultlab_test_tools.py") in words
-    assert "two separate commands" in words and "rename one" in words
-    assert first.function(None) == "a"
+    assert "by their path" in words and "rename one" in words and first.function(None) == {"values": "b"}
 
 
-def test_a_helper_with_the_same_content_is_shared(tmp_path):
-    agents = [write(tmp_path / folder, "my_agent.py", INSIDE + f"    # {folder}\n") for folder in "ab"]
-    for folder in "ab":
-        write(tmp_path / folder, "faultlab_test_tools.py", "NAME = 'same'\n")
-    assert [load_agent(f"{path}:agent").function(None) for path in agents] == ["same", "same"]
-
-
-def test_a_shared_helper_that_reads_files_beside_it_is_refused(tmp_path):
+def test_a_helper_reads_the_files_beside_it(tmp_path, said):
     agents = []
     for folder in "ab":
         write(tmp_path / folder, "prompt.txt", folder)
         write(tmp_path / folder, "faultlab_test_tools.py", "from pathlib import Path\nNAME = (Path(__file__).parent / 'prompt.txt').read_text()\n")
-        agents.append(write(tmp_path / folder, "my_agent.py", TOP))
-    assert load_agent(f"{agents[0]}:agent").function(None) == "a"
-    with pytest.raises(AgentLoadError, match="two separate commands"):
-        load_agent(f"{agents[1]}:agent")
+        agents.append(load_agent(f"{write(tmp_path / folder, 'my_agent.py', TOP)}:agent"))
+    assert [said(agent) for agent in agents] == ["a", "b"]
 
 
 def test_files_the_agent_never_imports_change_nothing(tmp_path):
@@ -192,36 +206,6 @@ def test_files_the_agent_never_imports_change_nothing(tmp_path):
             write(tmp_path / folder, name, f"raise RuntimeError({folder!r})\n")
         adapters.append(load_agent(f"{write(tmp_path / folder, 'my_agent.py', SIMPLE)}:agent"))
     assert "conftest" in sys.modules and adapters[0].manifest() == adapters[1].manifest()
-
-
-@pytest.mark.parametrize("a_has,b_has", [(True, False), (False, True)])
-def test_an_agent_never_gets_a_file_that_only_the_other_agent_has(tmp_path, a_has, b_has):
-    """The first agent imports it only later, when the second one's folder is open to imports too."""
-    guarded = """
-        def agent(task):
-            try:
-                import faultlab_test_extra
-            except ImportError:
-                return "none"
-            return faultlab_test_extra.NAME
-    """
-    agents = []
-    for folder, has in (("a", a_has), ("b", b_has)):
-        if has:
-            write(tmp_path / folder, "faultlab_test_extra.py", f"NAME = {folder!r}\n")
-        agents.append(write(tmp_path / folder, "my_agent.py", guarded))
-    first = load_agent(f"{agents[0]}:agent")
-    with pytest.raises(AgentLoadError, match="faultlab_test_extra"):
-        load_agent(f"{agents[1]}:agent")
-    assert first.function(None) == ("a" if a_has else "none")
-
-
-def test_a_later_agents_unused_file_does_not_replace_a_helper(tmp_path):
-    write(tmp_path / "a", "faultlab_test_tools.py", "NAME = 'a'\n")
-    first = load_agent(f"{write(tmp_path / 'a', 'my_agent.py', INSIDE)}:agent")
-    write(tmp_path / "b", "faultlab_test_tools.py", "NAME = 'b'\n")
-    load_agent(f"{write(tmp_path / 'b', 'my_agent.py', SIMPLE)}:agent")
-    assert first.function(None) == "a"
 
 
 def test_the_helpers_belong_to_the_agents_identity(tmp_path):
@@ -239,24 +223,23 @@ def test_the_helpers_belong_to_the_agents_identity(tmp_path):
     assert identity("b", INSIDE, tools="NAME = 2\n") != same
 
 
-def test_a_helper_edited_between_two_loads_is_said_not_ignored(tmp_path):
+def test_an_edited_agent_can_be_loaded_again(tmp_path, said):
     path = write(tmp_path, "my_agent.py", INSIDE)
     write(tmp_path, "faultlab_test_tools.py", "NAME = 'old'\n")
     first = load_agent(f"{path}:agent")
     write(tmp_path, "faultlab_test_tools.py", "NAME = 'new'\n")
-    assert first.function(None) == "old"                                       # what was recorded is what runs
-    with pytest.raises(AgentLoadError, match="changed since"):
-        load_agent(f"{path}:agent")
+    second = load_agent(f"{path}:agent")
+    assert said(second) == "new" and second.manifest() != first.manifest()
 
 
-def test_an_agent_can_be_mended_and_loaded_again(tmp_path):
+def test_an_agent_can_be_mended_and_loaded_again(tmp_path, said):
     path = write(tmp_path, "my_agent.py", "import faultlab_test_tools\n1 / 0\n")
     write(tmp_path, "faultlab_test_tools.py", "NAME = 'old'\n")
     with pytest.raises(AgentLoadError, match="ZeroDivisionError"):
         load_agent(f"{path}:agent")
     write(tmp_path, "my_agent.py", TOP)
     write(tmp_path, "faultlab_test_tools.py", "NAME = 'new'\n")
-    assert load_agent(f"{path}:agent").function(None) == "new"
+    assert said(load_agent(f"{path}:agent")) == "new"
 
 
 def test_a_helper_named_like_a_module_of_python_is_refused(tmp_path):
@@ -308,7 +291,7 @@ def test_a_functions_identity_names_the_helper_that_python_runs(tmp_path, code):
     beside = write(tmp_path / "src", "faultlab_test_tools.py", "NAME = 'beside the agent'\n")
     first = write(tmp_path / "tests", "faultlab_test_tools.py", "NAME = 'first on the path'\n")
     adapter = load_agent(imported(tmp_path / "tests", tmp_path / "src"))
-    assert adapter.function(None) == "first on the path" and digest_of(beside) != digest_of(first)
+    assert adapter.function(None) == {"values": "first on the path"} and digest_of(beside) != digest_of(first)
     assert adapter.own_files == {"faultlab_test_tools": digest_of(first)}
 
 
@@ -318,7 +301,7 @@ def test_two_functions_in_two_folders_may_use_the_same_helper(tmp_path):
     write(tmp_path / "tests", "faultlab_test_other.py", INSIDE)
     one = load_agent(imported(tmp_path / "tests", tmp_path / "src", module="faultlab_test_other"))
     two = load_agent(imported())
-    assert one.function(None) == two.function(None) == "src" and one.own_files == two.own_files != {}
+    assert one.function(None) == two.function(None) == {"values": "src"} and one.own_files == two.own_files != {}
 
 
 def test_code_in_another_folder_belongs_to_a_functions_identity(tmp_path):
@@ -358,78 +341,27 @@ def test_an_installed_agent_counts_its_own_package_only(tmp_path):
     assert sorted(adapter.own_files) == ["faultlab_test_package", "faultlab_test_package.words"]
 
 
-def test_a_function_never_gets_a_file_of_an_agent_given_by_its_path(tmp_path):
-    """Without the first agent in the program, the function would get its own helper, or none."""
-    one, two = two_versions(tmp_path, INSIDE)
-    load_agent(f"{one}:agent")
-    write(tmp_path / "b", "faultlab_test_agent.py", INSIDE)
-    with pytest.raises(AgentLoadError, match="two separate commands"):
-        load_agent(imported(tmp_path / "b"))
-    write(tmp_path / "c", "faultlab_test_third.py", INSIDE)
-    with pytest.raises(AgentLoadError, match="two separate commands"):
-        del sys.modules["faultlab_test_agent"]
-        sys.path.remove(str(tmp_path / "b"))
-        load_agent(imported(tmp_path / "c", module="faultlab_test_third"))
-
-
-# -- helpers whose names the text does not show ------------------------------------------------------------------------------------
-
-PLUGINS = """
-    import importlib
-    from pathlib import Path
-    TOOLS = [importlib.import_module(f"faultlab_test_plug.{file.stem}") for file in (Path(__file__).parent / "faultlab_test_plug").glob("[a-z]*.py")]
-    def agent(task): return TOOLS[0].NAME
-"""
-STAR = """
-    from faultlab_test_plug import *
-    def agent(task): return search.NAME
-"""
-ALIAS = """
-    from importlib import import_module as load
-    NAME = load("faultlab_test_plug.search").NAME
-    def agent(task): return NAME
-"""
-
-
-@pytest.mark.parametrize("code", [PLUGINS, STAR, ALIAS])
-def test_a_helper_of_another_agent_is_noticed_when_it_was_loaded(tmp_path, code):
-    agents = []
-    for folder in "ab":
-        write(tmp_path / folder / "faultlab_test_plug", "__init__.py", "__all__ = ['search']\n")
-        write(tmp_path / folder / "faultlab_test_plug", "search.py", f"NAME = {folder!r}\n")
-        agents.append(write(tmp_path / folder, "my_agent.py", code))
-    first, before = load_agent(f"{agents[0]}:agent"), None
-    before = list(sys.path), list(sys.meta_path), set(sys.modules)
-    with pytest.raises(AgentLoadError) as caught:
-        load_agent(f"{agents[1]}:agent")
-    for folder in "ab":
-        assert str(tmp_path / folder / "faultlab_test_plug" / "search.py") in str(caught.value)
-    assert "two separate commands" in str(caught.value) and first.function(None) == "a"
-    assert (list(sys.path), list(sys.meta_path), set(sys.modules)) == before
-
-
-def test_the_way_out_fits_who_owns_the_other_file(tmp_path, monkeypatch):
+def test_a_module_that_this_program_uses_is_not_the_agents_helper(tmp_path, said, monkeypatch):
+    """Nor does the agent's helper take the place of one that this program imports later."""
     write(tmp_path / "mine", "faultlab_test_tools.py", "NAME = 'mine'\n")
     monkeypatch.syspath_prepend(str(tmp_path / "mine"))
-    importlib.import_module("faultlab_test_tools")
-    one, _ = two_versions(tmp_path, INSIDE)
-    with pytest.raises(AgentLoadError, match="Rename one of the two files") as caught:
-        load_agent(f"{one}:agent")
-    assert "two agents" not in str(caught.value) and "commands" not in str(caught.value)
+    one, two = two_versions(tmp_path, INSIDE)
+    assert said(load_agent(f"{one}:agent")) == "a" and importlib.import_module("faultlab_test_tools").NAME == "mine"
+    assert said(load_agent(f"{two}:agent")) == "b"
 
 
 @pytest.mark.parametrize("line", ["from .words import WORD", "from faultlab_test_package.words import WORD"])
-def test_a_file_inside_a_package_gets_a_hint(tmp_path, line):
+def test_a_file_inside_a_package_gets_a_hint(tmp_path, said, line):
     package = tmp_path / "faultlab_test_package"
     write(package, "__init__.py", "")
     write(package, "words.py", "WORD = 'one'\n")
-    path = write(package, "agent.py", f"{line}\ndef agent(task): return WORD\n")
+    path = write(package, "agent.py", f"{line}\ndef agent(task): return {{'values': WORD}}\n")
     with pytest.raises(AgentLoadError) as caught:
         load_agent(f"{path}:agent")
     assert "part of the package faultlab_test_package" in str(caught.value)
     assert "from faultlab_test_package.agent import agent" in str(caught.value)
     outside = write(tmp_path, "run_agent.py", "from faultlab_test_package.agent import agent\n")     # what the hint says works
-    assert load_agent(f"{outside}:agent").function(None) == "one"
+    assert said(load_agent(f"{outside}:agent")) == "one"
 
 
 def named(task):
