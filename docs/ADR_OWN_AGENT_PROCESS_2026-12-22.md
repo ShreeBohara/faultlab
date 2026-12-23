@@ -40,7 +40,8 @@ both tasks on all 14 public cases, refused calls, errors, reports, costs, shorte
 **Limits.** A program that the agent puts into a session of its own goes on. A changed file ends every remaining trial before
 anything runs, but does not stop the batch at once; that would be a change in the command line. If an agent changes its own files
 while it runs, the next trial is refused. The agent's process gets the lab's folder, environment, `sys.path` and `sys.argv`, but not an
-import hook that the program added to `sys.meta_path` itself.
+import hook that the program added to `sys.meta_path` itself. Only the agent's files are compared before each trial: somebody who edits
+FaultLab's own code during a batch gets the new code in the next process, while the record names the old one.
 
 **Corrected:** the cost table below gives 0.06 s for a new process. That prototype took less over than the real one, which loads the
 part of FaultLab the agent needs. The real figure is at least 0.3 s on a quiet machine.
