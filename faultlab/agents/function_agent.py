@@ -60,13 +60,13 @@ class FunctionAgent(BaseAdapter):
         limits = limits_for(session, brief)
         bridge = Bridge(session, brief, limits, self._open)
         run = _Run(self.function, Task(brief, session.intent, limits, bridge), bridge)
-        job, returned, cut_off = Job(run.work), False, True            # cut off: ended by the lab, not by the agent
+        job, cut_off = Job(run.work), True             # cut off: ended by the lab, not by the agent
         self._open.add(bridge)
         try:
             for note in await self._runners.start(job, (session.caps.wall_seconds or 60) / 10):
                 session.earlier_tasks_asked_to_stop(note) if note == ASKED_TO_STOP else session.runner_replaced(note)
             report, problem = await bridge.ended
-            returned, cut_off = True, False
+            cut_off = False
         except AgentError as error:
             cut_off = bridge.used_old_tool
             session.agent_failed(error)
@@ -77,7 +77,7 @@ class FunctionAgent(BaseAdapter):
         finally:
             self._open.discard(bridge)
             bridge.close("The trial has ended")
-            run.stop(everything=not returned)
+            run.stop(everything=cut_off)
             self._runners.finished(job, cut_off)
         self._check_files(session)
         session.submit(_with_evidence_ids(report, session) if brief.cites_evidence_ids else report, problem)
@@ -109,10 +109,10 @@ class _Run:
     def stop(self, everything: bool) -> None:
         """Ask an async agent to stop. A plain function cannot be asked; its next tool call raises ``TrialOver``.
 
-        When the agent returned, tasks it left on the loop may belong to a client it keeps, so they run on; the ``Bridge``
-        refuses whatever they try in a trial that is not theirs, and the next trials say that they are there. When the lab cut
-        the trial off, or the agent failed, ``everything`` started in this trial is asked to stop, as ``asyncio.run`` would do:
-        it must not go on using a model unseen. Tasks of earlier trials are not touched.
+        When the agent ended by itself, also with an error, tasks it left on the loop may belong to a client it keeps, so they
+        run on; the ``Bridge`` refuses whatever they try in a trial that is not theirs, and the next trials say that they are
+        there. When the lab cut the trial off, ``everything`` started in this trial is asked to stop: it must not go on using a
+        model unseen. Tasks of earlier trials are not touched.
         """
         if self.agent_loop is not None and self.agent_task is not None:
             try:
