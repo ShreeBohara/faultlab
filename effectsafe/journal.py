@@ -32,7 +32,7 @@ from threading import RLock
 from uuid import uuid4
 
 from effectsafe.contract import STORED, ToolContract
-from effectsafe.intent import Intent, derive_key, digest
+from effectsafe.intent import OLD_KEY_PREFIX, Intent, derive_key, digest
 from effectsafe.outcome import NOT_STARTED, Evidence, OperationState, reconcile
 
 
@@ -223,18 +223,19 @@ class Journal:
     def prepare(self, intent: Intent, contract: ToolContract) -> dict:
         """Pin an operation's action, scope and exact bytes; idempotent for the same intent, refused for another one."""
         key = None
-        if contract.kind == "write" and contract.identity_scope == "client_key":
-            # A key the caller already allocated in the payload (a pack's own identities) is kept; otherwise
-            # the journal derives one from the intent and its namespace.
-            if contract.key_placement == "field" and "idempotency_key" in intent.payload:
-                key = intent.payload["idempotency_key"]
-                if not isinstance(key, str) or not key:
-                    raise JournalError(f"The payload's own idempotency_key must be non-empty text, not {key!r:.60}; "
-                                       "leave the field out and the journal makes a key")
-            else:
-                key = derive_key(self.namespace, intent.intent_hash)
-        original = intent.original_bytes(key=key) if contract.key_placement == "field" and key else intent.original_bytes()
+        keyed = contract.kind == "write" and contract.identity_scope == "client_key"
+        # A key the caller already allocated in the payload (a pack's own identities) is kept; otherwise
+        # the journal derives one from the intent and its namespace.
+        own = keyed and contract.key_placement == "field" and "idempotency_key" in intent.payload
+        if own:
+            key = intent.payload["idempotency_key"]
+            if not isinstance(key, str) or not key:
+                raise JournalError(f"The payload's own idempotency_key must be non-empty text, not {key!r:.60}; "
+                                   "leave the field out and the journal makes a key")
         with self._transaction():
+            if keyed and not own:
+                key = self._derived_key(intent)
+            original = intent.original_bytes(key=key) if contract.key_placement == "field" and key else intent.original_bytes()
             row = self._db.execute("SELECT * FROM operations WHERE operation_id=?", (intent.operation_id,)).fetchone()
             if row is not None:
                 if (row["action"], row["scope"]) != (intent.action, intent.scope):
@@ -258,6 +259,13 @@ class Journal:
                              (intent.operation_id, intent.action, intent.scope, intent.intent_hash, key, original,
                               contract.model_dump_json(), OperationState().model_dump_json(), self._stamp().isoformat()))
             return self.operation(intent.operation_id)
+
+    def _derived_key(self, intent: Intent) -> str:
+        """The key of this payload in this namespace. A file that already holds it in the form of an earlier version keeps that
+        form: the provider may have seen it, and with another key the same request would be a second effect."""
+        old = derive_key(self.namespace, intent.intent_hash, prefix=OLD_KEY_PREFIX)
+        held = self._db.execute("SELECT 1 FROM operations WHERE key=? LIMIT 1", (old,)).fetchone()
+        return old if held else derive_key(self.namespace, intent.intent_hash)
 
     def operation(self, operation_id: str) -> dict:
         with self._lock:

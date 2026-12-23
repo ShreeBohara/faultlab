@@ -102,3 +102,42 @@ def test_an_old_operation_with_a_word_that_was_both_pending_and_terminal_opens_a
         assert len(journal.operations()) == 3
         assert journal.observe("lost", Evidence(transport="ok", status="SUCCEEDED")).outcome == PENDING
         assert journal.observe("lost", Evidence(transport="ok", status="FAILED")).outcome == FAILED
+
+
+@pytest.fixture(params=["header", "field"])
+def old_keyed(request, old_file):
+    """The old file with the key of its operation "lost" in each place; also the contract, and the key that was sent."""
+    if request.param == "field":
+        with sqlite3.connect(old_file) as db:
+            sent = db.execute("SELECT key FROM operations WHERE operation_id='lost'").fetchone()[0]
+        db.close()
+        edit(old_file, "lost", "contract", lambda contract: contract.update(key_placement="field"))
+        edit(old_file, "lost", "original_bytes", lambda payload: payload.update(idempotency_key=sent))
+    with Journal(old_file, namespace="run") as journal:
+        key = journal.operation("lost")["key"]
+    assert key.startswith("key-")
+    return old_file, CHARGE.model_copy(update={"key_placement": request.param}), key
+
+
+def test_an_old_operation_is_sent_again_with_its_old_key(old_keyed):
+    # A new key for a request the provider may already have would be a second payment.
+    path, contract, key = old_keyed
+    with Journal(path, namespace="run") as journal:
+        pinned = journal.operation("lost")["original_bytes"]
+        assert journal.prepare(charge("lost"), contract)["key"] == key
+        sent = journal.dispatch_with_key("lost")
+        assert (sent.key, sent.original_bytes) == (key, pinned)
+        assert (key in sent.original_bytes) == (contract.key_placement == "field")
+
+
+def test_the_same_payload_keeps_the_old_key_of_its_file_under_a_new_operation_id_too(old_keyed):
+    path, contract, key = old_keyed
+    same = charge("lost").model_copy(update={"operation_id": "lost-again"})
+    with Journal(path, namespace="run") as journal:
+        assert journal.prepare(same, contract)["key"] == key
+        assert journal.prepare(charge("new"), contract)["key"].startswith("effect-send-")      # a payload the file does not know
+    with Journal(path, namespace="another-run") as journal:
+        assert journal.prepare(same.model_copy(update={"operation_id": "other"}), contract)["key"].startswith("effect-send-")
+        if contract.key_placement == "field":
+            with pytest.raises(JournalError, match="cannot change"):
+                journal.prepare(charge("lost"), contract)
