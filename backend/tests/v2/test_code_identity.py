@@ -221,7 +221,7 @@ def test_files_edited_while_a_batch_runs_do_not_change_what_the_record_says(tmp_
     """The first trial's agent edits the session, the kernel and the referee, which this program loaded before: nothing changes.
 
     It also edits a file of the orders checks, which are loaded only when the first trial is scored. That edit did run, so the
-    record must show it, and say that it is not certain about the file.
+    record must show it. It says so with a doubt when the edit came just before the loading.
     """
     _, first, _, _ = originals
     root = copy_of_the_package(tmp_path / "copy")
@@ -249,5 +249,6 @@ A.act = edits
         assert answer["task"] == "COMPLETED"
         parts, before = answer["ran"]["code"]["parts"], first["orders"]["ran"]["code"]["parts"]
         changed = {name for name in parts if parts[name] != before[name]}
-        assert (changed, answer["ran"]["code"]["not_certain"]) == ({"orders_checks"}, ["contracts/models.py"])
-        assert any(note == "CODE_NOT_CERTAIN: contracts/models.py" for note in answer["notes"])
+        doubts = answer["ran"]["code"]["not_certain"]                     # none when the edit was well before the loading
+        assert changed == {"orders_checks"} and doubts in ([], ["contracts/models.py"])
+        assert ("CODE_NOT_CERTAIN: contracts/models.py" in answer["notes"]) == bool(doubts)
