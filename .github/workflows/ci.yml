@@ -119,7 +119,7 @@ jobs:
           mkdir -p artifacts/ci
           status=0
           ./.venv/bin/python -m faultlab run --store artifacts/ci/trials.sqlite3 --pack orders.upgrade_then_confirm/v1 \
-            --adapter reference-orders --referee legacy --k 2 --bundle artifacts/ci/batch.zip > artifacts/ci/summary.json || status=$?
+            --adapter reference-orders --k 2 --json --bundle artifacts/ci/batch.zip > artifacts/ci/summary.json || status=$?
           cat artifacts/ci/summary.json
           exit "$status"
       - name: Fail on any missing trial, violation, false claim, unfired fault or non-completed execution

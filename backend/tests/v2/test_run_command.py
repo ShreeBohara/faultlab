@@ -25,7 +25,7 @@ def run(tmp_path, capsys, monkeypatch):
 
     def run(*argv):
         code = cli.main(["run", "--store", str(tmp_path / "trials.sqlite3"), "--pack", PACK_ID, "--adapter", "costly-orders",
-                         "--referee", "legacy", "--scenario", "dev-1", "--scenario", "dev-5", "--dollars", "0.4", *argv])
+                         "--referee", "legacy", "--json", "--scenario", "dev-1", "--scenario", "dev-5", "--dollars", "0.4", *argv])
         out, err = capsys.readouterr()
         return code, json.loads(out), err
     return run

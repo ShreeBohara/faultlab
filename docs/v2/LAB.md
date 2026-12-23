@@ -49,8 +49,17 @@ trials that did not run: those without an envelope, and those the worker refused
    execution identity (pack digest, kernel tree digest, adapter digest, configuration digest).
 
 How a run ended is recorded on the attempt: a cap reached, the wall cap, a protocol error (an
-undeclared tool), an unsafe resend the journal refused, a request to stop (`STOPPED`, reason
-`TASK_CANCELLED`), an adapter exception (`INFRA_ERROR`). Each leaves a sealed envelope.
+undeclared tool), an unsafe resend the journal refused, a request to stop, or a failure. Each leaves a sealed envelope.
+
+| What happened | `execution` | `terminal_reason` | Also in the record |
+|---|---|---|---|
+| a user's own agent crashed | `COMPLETED`, and judged (`PENDING_EVIDENCE` without a referee) | `AGENT_ERROR:<type> (<file>, line n): <message>` | event `agent_failed` with the type, message and place |
+| the lab may have run another agent's helper file | `INFRA_ERROR`, never scored | `ADAPTER_ERROR:AgentError` | note `OTHER_AGENTS_FILE`; event `agent_failed` without a place |
+| the record cannot hold the report | `COMPLETED`, and judged as having no report | `AGENT_ERROR:ReportNotRecorded: ...` | note `REPORT_NOT_RECORDED` |
+| a built-in adapter raised an error, cancelled itself or exited | `INFRA_ERROR` | `ADAPTER_ERROR:<type>` | |
+| a request to stop | `STOPPED` | `TASK_CANCELLED` | |
+
+Older stores hold a crash of a user's own agent as `INFRA_ERROR` with `ADAPTER_ERROR:AgentError`. The report reads both.
 
 A request to stop is Ctrl-C under `asyncio.run`, or `Task.cancel`. The worker seals the current trial and
 then raises `asyncio.CancelledError`, so every loop over `worker.run` ends: `run_batch`, the repair and
@@ -61,7 +70,8 @@ the exception, which settles the cases an adapter could blur:
 - a stop that arrives while a trial is being claimed seals that trial before the agent acts;
 - a stop that arrives after the agent has finished keeps the trial's real result, and still ends the batch;
 - a `CancelledError` from a task the adapter itself cancelled is the adapter's failure
-  (`INFRA_ERROR`, `ADAPTER_ERROR:CancelledError`), and the batch goes on;
+  (`INFRA_ERROR`, `ADAPTER_ERROR:CancelledError`), and the batch goes on. In a user's own agent it is a crash like any other
+  (`AGENT_ERROR:CancelledError`);
 - the wall cap is not a stop: the trial ends as `WALL_CAP_REACHED`, and the batch goes on.
 
 An adapter blocked in a call that never returns to the event loop stops when that call ends. A second Ctrl-C
@@ -133,24 +143,98 @@ missing snapshot and a plan that pins a different checker.
 
 ## The run command
 
-`python -m faultlab run` (options in `ADAPTERS.md`) prints one JSON summary. Besides `trials` (the ones that
-ran) it always has `planned` (how many were scheduled), `not_run` (attempt id, scenario, lifecycle and
-reason of each trial that did not run) and `stopped` (`reason` and `detail`, or null).
+```bash
+faultlab run --pack bookings.move_with_hold/v1 --agent my_agent.py:agent --k 3 --store trials.sqlite3
+faultlab report trials.sqlite3 --out report.md
+```
+
+In a checkout, `python -m faultlab` stands for `faultlab`.
+
+- **Who runs:** exactly one of `--agent FILE:FUNCTION` (your own agent) and `--adapter ID` (a built-in one). The file named on the
+  command line is the only code it chooses; a store, a bundle or a request never chooses code.
+- **Who scores:** the task's own fixed checks, without being asked. `--referee none` leaves every trial unscored, and such a run never
+  ends with 0.
+- **What it prints:** a summary to read: one line per case (how many of its trials went wrong, which rules they broke) and the
+  result. `--json` prints JSON instead. Whatever the agent prints goes to the error output, so it never ends up in the JSON; this
+  holds for `print`, for C libraries and for programs the agent starts.
+- **Limits of one trial:** 8 model calls, 18 requests (`--model-calls`, `--http-attempts`). With `--agent` there is no money limit
+  unless you set `--dollars`, and `--model` only writes the model's name into the record.
+- **Time:** the rules allow 90 seconds per trial whatever the run allows. An own agent is cut off after 180 (`--wall-seconds`), twice
+  that time: an agent that is only slow then finishes, and the result says "too slow" next to everything else it did. A built-in
+  agent keeps 90.
+- **Giving up:** an agent that reports the task as unresolved broke no rule, but the task was not done, so it counts as a problem.
+  `--allow-unresolved CASE` (repeatable, or `all`) accepts it.
 
 | Exit code | Meaning |
 |---|---|
-| 0 | every planned trial ran. Trial outcomes do not change the code: read `trials` |
-| 2 | the request was refused (bad argument, unknown pack or adapter); nothing ran |
-| 3 | a planned trial did not run: a cap stopped the batch, or the worker refused the trial before it started; one line on stderr says how many and why |
+| 0 | every planned trial ran, was scored, and nothing was found |
+| 1 | never used by the command: Python ends with 1 when a program crashes, so 1 means that FaultLab itself failed |
+| 2 | the request was refused (bad argument, unknown task, an agent that cannot be loaded, a path that is no store); nothing ran |
+| 3 | incomplete: a planned trial did not run, or some have no result and nothing wrong was found (not scored, not judged, or the planned fault never happened) |
+| 4 | problems found: the agent broke a rule, passed a limit, gave up, crashed, or was too slow |
 | 130 | Ctrl-C: the current trial is sealed as `STOPPED`, no other starts, and one line on stderr says how many ran and how many are left |
 
-After Ctrl-C everything sealed before it is valid, the summary (and the bundle, if asked for) covers it, and the trials
-left stay `READY` in the store. There is no resume command yet.
+A trial that did not run always gives 3, also when others showed problems; `problems` in the JSON still counts them.
+You often see this when an agent passes `--dollars`: once a trial has used up the money of the whole run, the others do not start. The
+result says PROBLEMS FOUND, and the exit code is 3.
 
-Evidence: `backend/tests/v2/test_run_command.py`; `backend/tests/v2/test_interrupt.py` (a real SIGINT to
-the command in its own process, and each case above).
+The JSON is the store's summary plus `planned` (how many trials were scheduled), `trials` (the ones that ran, each with its
+`verdict`), `not_run` (attempt id, scenario, lifecycle and reason of each trial that did not), `stopped` (`reason` and `detail`, or
+null), `problems` (how many trials went wrong) and `exit_code`.
+
+After Ctrl-C everything sealed before it is valid, the result (and the bundle, if asked for) covers it, and the trials left stay
+`READY` in the store. There is no resume command yet.
+
+### The verdict of a trial
+
+One function decides it for the command, the report and the pytest plugin: `problems_of` in `faultlab/view/judge.py`. It never changes
+the record.
+
+| Verdict | Meaning | Counts as |
+|---|---|---|
+| fine | scored, no rule broken, the planned fault happened | fine |
+| broke a rule | a check failed, or the report is false | a problem |
+| too slow | time is all that went wrong | a problem |
+| passed a limit | the agent passed a limit that you set (`--dollars`, or a smaller `--model-calls` or `--wall-seconds`), and no fixed rule covers it | a problem |
+| gave up | the agent reported the task as unresolved | a problem, unless allowed |
+| reported something false | no fixed rule was broken, but the oracle found that the report is not true, and no rule covers it | a problem |
+| crashed | the agent's own code raised an error; rules broken only because it left no report are named, but not counted as mistakes of their own | a problem |
+| not judged | it failed, but FaultLab had stopped work of an earlier trial, which can break a client the agent keeps; or another agent's helper file was in use | no result |
+| not tested | nothing went wrong, but the planned fault did not happen: the agent never made the request it waits for, or that request was turned down | no result |
+| not scored, stopped, did not run | there is no verdict | no result |
+
+Evidence: `backend/tests/v2/test_run_own_agent.py`; `backend/tests/v2/test_run_command.py`; `backend/tests/v2/test_interrupt.py` (a
+real SIGINT to the command in its own process, and each case above).
+
+## The report
+
+`faultlab report <trials.sqlite3> [--batch <id>] [--out report.md] [--allow-unresolved CASE]` writes one batch, the last one by default,
+as Markdown: the result, what to fix first (one point per mistake, the most harmful first, each with a correct way; "Repeated" means more
+than once in the same case), and for each case the planned fault, how often it happened, the agent's calls with what it was told and what
+really happened, the world and the used limits when the agent stopped, its report against the truth, and each broken rule in a sentence.
+The trials that failed come first. The page ends with what the result does not prove. It exits 0 when it wrote the report, whatever
+the report says, and 2 when it could not.
+
+- It is made in two steps: `faultlab/view/story.py` tells a sealed trial as plain data, and `faultlab/report.py` writes that down. The
+  dashboard can show the same story. The names of cases, faults and rules are in `faultlab/view/names.py`, not in the packs, so a
+  better sentence does not change a task's fingerprint.
+- Reading changes no byte of the store or of the files beside it, also while a run is writing to it. A record that was changed after it was
+  sealed is refused. The records are checked by their own seals and not by today's models.
+- The same store gives the same page, byte for byte, on any computer.
+- Text from the agent stands in backticks, so it cannot become a heading, a table, a link or HTML. Folders are shortened: `~/…/file`.
+- What was not measured says "not measured", never 0. When the agent named only some of its costs, the page says "at least".
+- A damaged store is refused in one sentence.
+
+Evidence: `backend/tests/v2/test_report.py`.
 
 ## Other commands
 
-`python -m faultlab store <trials.sqlite3> [--batch <id>]` prints a store's summary;
-`python -m faultlab replay <bundle or store> --attempt <id> --store <out> [--scenario <id>] [--cut-at n]` re-runs a recorded trial into a fresh world (`EVIDENCE.md`).
+`faultlab store <trials.sqlite3> [--batch <id>]` prints a store's summary as JSON and changes nothing in the store.
+`faultlab --version` names the versions of faultlab, effectsafe and Python.
+
+`faultlab replay <bundle or store> --attempt <id> --store <out> [--scenario <id>] [--cut-at n]` re-runs a recorded orders trial into a
+fresh world (`EVIDENCE.md`). It refuses bookings: replaying such a trial can part from the record although nothing changed.
+
+An installed FaultLab leaves out what needs the repository: `study`, `project`, `oracle` and the adapters `model-actor`, `pack-actor`
+and `claude-agent`. Python must find FaultLab's own `taskpacks` and `effectsafe`: with a folder of the same name in front of them the
+command refuses to run.

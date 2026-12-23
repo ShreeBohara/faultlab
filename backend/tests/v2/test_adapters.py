@@ -70,7 +70,7 @@ def test_the_reference_adapter_passes_every_check_on_every_development_scenario(
 
 def test_the_run_command_runs_a_batch_offline_and_prints_its_summary(tmp_path, capsys):
     store = tmp_path / "trials.sqlite3"
-    code = cli.main(["run", "--store", str(store), "--pack", ORDERS.pack_id, "--adapter", "reference-orders", "--referee", "legacy",
+    code = cli.main(["run", "--store", str(store), "--pack", ORDERS.pack_id, "--adapter", "reference-orders", "--referee", "legacy", "--json",
                      "--scenario", "dev-1", "--scenario", "dev-5", "--k", "2", "--worlds", str(tmp_path / "worlds")])
     assert code == 0
     summary = json.loads(capsys.readouterr().out)
