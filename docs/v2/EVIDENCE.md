@@ -32,6 +32,19 @@ anything: findings are recorded, never computed.
 JSON schemas: `docs/schemas/v2/` (regenerate with `python -m faultlab.evidence.schemas docs/schemas/v2`;
 a test fails when they are stale).
 
+### The `outcome` of a delivered reply
+
+Every `response_delivered` event about a write, or about a status read of one, carries `outcome`: how the lab's
+journal says that operation stands after this reply. Recovery rules and the Mechanic read it; the fixed checks
+and the oracle read the replies themselves. Each pack says where its replies carry the state word
+(`TaskPack.reply_state`): an orders reply at its top, a bookings reply about the move under `data`.
+
+- **Older bookings records:** records made before 2026-12-22 carry `UNKNOWN` in this field for a move that was
+  pending or had ended, although the reply beside it is right. Their verdicts do not depend on it and stay as they are.
+- **Holds** stay `UNKNOWN`, on purpose. Their words (`ACTIVE`, `RELEASED`, `EXPIRED`) are not declared in the
+  contracts of `place_hold` and `release_hold`, and declaring them would change the task's digest. Read a hold's
+  state in the reply. Rules cannot name holds, so no rule is affected.
+
 ## Reading a legacy store
 
 `faultlab.evidence.legacy` projects every saved v1 episode into an envelope without writing to
