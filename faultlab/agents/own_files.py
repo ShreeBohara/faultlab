@@ -8,12 +8,14 @@ the import runs much later. That is for an agent given by its path: its helpers 
 
 Found are imports at the top, inside functions and in the agent's own helpers, and ``importlib.import_module`` or
 ``__import__`` with the name written out. Not found are names put together while the agent runs, and files that the code opens.
-So ``look`` also compares with what Python has really loaded: after loading, and before and after each trial.
+So ``look`` also compares with what Python has really loaded: after loading, and before and after each trial. That covers
+folders which an agent puts on ``sys.path`` itself, such as its own ``src/``.
 """
 
 from __future__ import annotations
 
 import ast
+from collections import Counter
 import functools
 from hashlib import sha256
 import importlib.machinery
@@ -40,8 +42,10 @@ class Clash(Exception):
 
     def __init__(self, message: str, *paths: Path | None):
         super().__init__(message)
-        for path in sorted({path for path in paths if path is not None}, key=lambda path: -len(str(path))):
-            message = message.replace(str(path), "/".join(path.parts[-2:]))
+        named = {path: path.resolve().parts for path in paths if path is not None}
+        parts = next((number for number in (2, 3, 4) if len({ends[-number:] for ends in named.values()}) == len(set(named.values()))), 5)
+        for path in sorted(named, key=lambda path: -len(str(path))):
+            message = message.replace(str(path), "/".join(named[path][-parts:]))
         self.short = message                           # for the record: no full path
 
 
@@ -54,6 +58,8 @@ class OwnFiles:
         self.outside: set[str] = set()                                          # what the agent imports from elsewhere
         self.shadowed: str | None = None                                        # an installed module with the agent file's name
         self.answers = self.opened = False
+        self.added: set[Path] = set()                                           # the folders this agent has put on ``sys.path``
+        self._path = self._path_before = list(sys.path)                         # at the last look, and before this agent
         self._seen: set[str] = set()                                            # the loaded modules that ``look`` has compared
         self._found: Clash | None = None
         self._before = frozenset(sys.modules)                                   # loaded before this agent, so not because of it
@@ -128,29 +134,44 @@ class OwnFiles:
                     raise Clash(f"{self.path} imports {name}, which is not in its own folder. It would get {origin}, which belongs to "
                                 f"another agent, {other.path}. {_TWO_AGENTS}")
 
-    def look(self) -> None:
+    def look(self, ran: bool = True) -> None:
         """Compare what Python has loaded since the last look with this agent's files. Reading the text cannot find every import.
 
-        ``Clash`` if a name of this agent brought another file, or if a module came from the folder of another agent although
+        ``Clash`` if a name of this agent brought another file, or if a module came from a folder of another agent although
         this one has a different file of that name. Nobody can see which of the two agents asked for it, so in doubt it is a
         clash. Once found it stays: Python keeps the module, so every later trial would run it too.
+        ``ran``: the agent has run since the last look, so what is new on ``sys.path`` is its own.
         """
+        if ran:
+            self._claim()
+        self._path = list(sys.path)
         if self._found is not None:
             raise self._found
-        folders = [other for other in self.others() if other.answers and other.base != self.base]
+        others = [other for other in self.others() if other.base != self.base]
         modules = {name: module for name, module in sys.modules.copy().items() if name not in self._seen}
         try:
             for name, module in modules.items():
                 if name in self.files:
                     self._compare(name, *self.files[name], *_what_is_loaded(module))
-                elif folders and name.partition(".")[0] not in sys.stdlib_module_names:
+                elif others and name.partition(".")[0] not in sys.stdlib_module_names:
                     taken, content = _what_is_loaded(module, read=False)
-                    if taken is not None and any(taken.is_relative_to(other.base) and name not in other._before for other in folders):
+                    owners = [other for other in others if name not in other._before and other._holds(name, taken)] if taken is not None else []
+                    if owners:
                         self._compare_beside(name, taken, content)
+                        if not (_is_installed(taken.parent) or _is_pythons_or_faultlabs(taken.parent)):
+                            self._compare_alone(name, taken, content, owners)
         except Clash as clash:
             self._found = clash
             raise
         self._seen |= set(modules)
+
+    def _claim(self) -> None:
+        """What is new on ``sys.path`` since the last look was put there by this agent."""
+        if sys.path != self._path:
+            new = {_folder(entry) for entry in Counter(sys.path) - Counter(self._path)} - self.added
+            if new:
+                self.added |= new
+                self._seen.clear()                     # a module seen before may have a rival in the new folder
 
     def _compare_beside(self, name: str, taken: Path, content: bytes | None) -> None:
         """``name`` comes from another agent's folder: is there a file for it here as well?"""
@@ -159,25 +180,60 @@ class OwnFiles:
             if _is_file(file) and file != self.path:
                 return self._compare(name, file, file.read_bytes(), taken, _read(taken) if content is None else content)
 
+    def _compare_alone(self, name: str, taken: Path, content: bytes | None, owners: list["OwnFiles"]) -> None:
+        """``name`` comes from a folder of the ``owners``: would this agent get another file if it were alone in the program?"""
+        file = self._alone(name)
+        if file is None and _tail(taken) == name.rpartition(".")[2]:           # its folder may be on ``sys.path`` only for a moment
+            places = (self.base / taken.relative_to(owner.base) for owner in owners if owner.answers and taken.is_relative_to(owner.base))
+            file = next((place.resolve() for place in places if _is_file(place) and place.resolve() != self.path), None)
+        if file is not None and not _same_file(file, taken):
+            self._compare(name, file, _read(file), taken.resolve(), _read(taken) if content is None else content)
+
+    def _alone(self, name: str) -> Path | None:
+        """The file for ``name`` without the folders that only other agents put on ``sys.path``. For a name that the code of this
+        agent does not show, only its own folders count: a file of that name elsewhere need not have to do with it."""
+        shown = name.partition(".")[0] in self.outside
+        foreign = {folder for other in self.others() if other.base != self.base for folder in other.added}
+        folders = [entry for entry in sys.path if (folder := _folder(entry)) in self.added or shown and folder not in foreign]
+        spec, parts = None, name.split(".")
+        for number in range(1, len(parts) + 1):
+            try:
+                spec = importlib.machinery.PathFinder.find_spec(".".join(parts[:number]), folders)
+                folders = list(spec.submodule_search_locations or ()) if spec is not None else []
+            except Exception:                          # a folder with a finder of somebody else
+                return None
+        return Path(spec.origin).resolve() if spec is not None and spec.has_location and spec.origin else None
+
+    def _holds(self, name: str, file: Path) -> bool:
+        """Whether ``name`` could bring this file because of this agent: from its own folder, or from one it put on ``sys.path``."""
+        if self.answers and any(place.is_relative_to(self.base) for place in (file, file.resolve())):
+            return True
+        up = name.count(".") + (file.stem == "__init__")
+        return bool(self.added) and up < len(file.parents) and file.parents[up].resolve() in self.added
+
     def _compare(self, name: str, file: Path, source: bytes, taken: Path | None, content: bytes | None) -> None:
+        imports = "imports" if name in self.files or name.partition(".")[0] in self.outside else "may import"
         if taken is not None and _same_file(taken, file):
             if content != source:
                 raise Clash(f"{file} has changed since this program loaded it, and Python still uses the old one. Start the program again.", file)
         elif taken is None or str(taken).startswith(PYTHON) or any(part in _INSTALLED for part in taken.parts):
-            raise Clash(f"{self.path} imports {name} from {file}, but this program already uses {taken or 'a module without a file'} "
+            raise Clash(f"{self.path} {imports} {name} from {file}, but this program already uses {taken or 'a module without a file'} "
                         "under that name. Rename your file.", self.path, file, taken)
         elif content != source or any(word in source for word in _KNOWS_ITS_FOLDER):
-            agents = any(other.answers and taken.is_relative_to(other.base) or name in other.files and _same_file(other.files[name][0], taken)
+            agents = any(other._holds(name, taken) or name in other.files and _same_file(other.files[name][0], taken)
                          for other in self.others())
-            raise Clash(f"{self.path} imports {name} from {file}, but this program already uses {taken} "
+            raise Clash(f"{self.path} {imports} {name} from {file}, but this program already uses {taken} "
                         f"under the name {name}, and one of them would silently take the place of the other. "
                         f"{_TWO_AGENTS if agents else _NOT_TWO_AGENTS}", self.path, file, taken)
 
     # -- on sys.meta_path ----------------------------------------------------------------------------------------------
 
     def _is_known(self) -> bool:
-        return any((other.path, other.files, other.outside, other.answers) == (self.path, self.files, self.outside, self.answers)
-                   for other in self.others())
+        for other in self.others():
+            if (other.path, other.files, other.outside, other.answers) == (self.path, self.files, self.outside, self.answers):
+                self.added = other.added               # one record for later agents, whichever of the two runs
+                return True
+        return False
 
     def remember(self) -> None:
         """Only keep the record: Python already knows where to find these files."""
@@ -195,14 +251,17 @@ class OwnFiles:
             sys.path.append(str(self.base))
 
     def forget(self) -> None:
-        """Undo ``open`` after a failed load, with the modules it brought in, so that a mended agent can be loaded again."""
+        """Undo a failed load: the folders and the modules it brought in. So a mended agent can be loaded again, and no other
+        agent gets one of these files."""
         if self in sys.meta_path:
             sys.meta_path.remove(self)
-        if self.opened and str(self.base) in sys.path:
-            sys.path.remove(str(self.base))
+        self._claim()
+        sys.path[:] = self._path_before
         for name, module in list(sys.modules.items()):
-            loader = getattr(module, "__loader__", None)
+            loader, file = _facts(module).get("__loader__"), _what_is_loaded(module, read=False)[0]
             if isinstance(loader, _AsRead) and loader.owner is self:
+                del sys.modules[name]
+            elif name not in self._before and file is not None and self._holds(name, file) and not _is_installed(file.parent):
                 del sys.modules[name]
 
     def find_spec(self, name: str, path: Any = None, target: Any = None) -> importlib.machinery.ModuleSpec | None:
@@ -353,6 +412,16 @@ def _has(folder: Path, name: str) -> bool:
 
 def _is_file(path: Path) -> bool:
     return path.is_file() and _has(path.parent, path.name)
+
+
+def _folder(entry: Any) -> Path:
+    """An entry of ``sys.path`` as a folder."""
+    return Path(os.fsdecode(entry) or ".").resolve()
+
+
+def _tail(file: Path) -> str:
+    """The last part of the module name that a file has by its place."""
+    return file.parent.name if file.stem == "__init__" else file.name.partition(".")[0]
 
 
 def _same_file(one: Path, two: Path) -> bool:

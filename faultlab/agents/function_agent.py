@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import inspect
 from pathlib import Path
@@ -56,7 +57,7 @@ class FunctionAgent(BaseAdapter):
         if brief is None:
             raise ProtocolError(f"No task text is written for {session.pack.pack_id}")
         session.expect_reported_usage()
-        self._check_files(session)                     # before anything is spent on a trial that could not count
+        self._check_files(session, ran=False)          # before anything is spent on a trial that could not count
         limits = limits_for(session, brief)
         bridge = Bridge(session, brief, limits, self._open)
         run = _Run(self.function, Task(brief, session.intent, limits, bridge), bridge)
@@ -70,6 +71,9 @@ class FunctionAgent(BaseAdapter):
         except AgentError as error:
             cut_off = bridge.used_old_tool
             session.agent_failed(error)
+            with contextlib.suppress(Clash):           # this trial does not count anyway; the next one will say it
+                if self._own is not None:
+                    self._own.look()
             raise
         except (asyncio.CancelledError, Exception):    # the lab ended it; a stop stays a stop, whatever is raised here
             self._check_files(session)
@@ -82,11 +86,11 @@ class FunctionAgent(BaseAdapter):
         self._check_files(session)
         session.submit(_with_evidence_ids(report, session) if brief.cites_evidence_ids else report, problem)
 
-    def _check_files(self, session: TrialSession) -> None:
+    def _check_files(self, session: TrialSession, ran: bool = True) -> None:
         """A trial in which the agent may have run another agent's helper is not a result of this agent. It ends like a crash."""
         try:
             if self._own is not None:
-                self._own.look()
+                self._own.look(ran)
         except Clash as clash:
             error = AgentError("WrongHelperFile", clash.short)
             session.agent_failed(error)

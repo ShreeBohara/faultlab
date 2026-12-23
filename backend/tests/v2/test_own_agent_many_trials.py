@@ -5,6 +5,7 @@ import contextvars
 import gc
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
 import sqlite3
 import sys
 import threading
@@ -12,7 +13,7 @@ import time
 
 import pytest
 
-from faultlab.agents import TrialOver, load_agent
+from faultlab.agents import AgentLoadError, TrialOver, load_agent
 from faultlab.core import Caps
 from faultlab.evidence import EnvSpec, TrialAttempt, plan_hash, validate_structure
 from faultlab.lab import TrialStore, TrialWorker
@@ -508,6 +509,90 @@ def test_a_trial_that_ran_another_agents_helper_does_not_count(trials, tmp_path,
         assert envelope.attempt.terminal_reason == "ADAPTER_ERROR:AgentError" and envelope.outcome.execution == "INFRA_ERROR"
         assert "a/faultlab_test_tools.py" in failure["message"] and "b/faultlab_test_tools.py" in failure["message"]
         assert "two separate commands" in failure["message"] and str(tmp_path) not in envelope.model_dump_json()
+
+
+OWN_SOURCE = """
+import os, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+{top}
+def agent(task):
+    {late}
+    print("ran", faultlab_test_tools.WHERE)
+    return {report}
+"""
+FIRST, LAST = "sys.path.insert(0, os.path.join(HERE, {!r}))", "sys.path.append(os.path.join(HERE, {!r}))"
+ONCE = "os.path.join(HERE, {0!r}) in sys.path or sys.path.insert(0, os.path.join(HERE, {0!r}))"
+FOR_A_MOMENT = FIRST + "; import faultlab_test_tools; del sys.path[0]"
+
+
+def two_projects(tmp_path, step, late, agent="my_agent.py", source="src", helper="WHERE = {!r}\n", **more):
+    """Two agents that each open a folder of their own to their imports, as very many scripts do; the targets to load."""
+    step = step.format(source) + "; import faultlab_test_tools"
+    for folder in "ab":
+        files = {agent: OWN_SOURCE.format(top="" if late else step, late=step if late else "pass", report=json.dumps(REPORT)),
+                 "src/faultlab_test_tools.py": helper.format(folder), **{name: text.format(folder) for name, text in more.items()}}
+        for name, text in files.items():
+            (tmp_path / folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / folder / name).write_text(text)
+    return [f"{tmp_path / folder / agent}:agent" for folder in "ab"]
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["at the top", "while it runs"])
+@pytest.mark.parametrize("step,place", [
+    (FIRST, {}), (LAST, {}), (FOR_A_MOMENT, {}),
+    (FIRST, {"agent": "agents/my_agent.py", "source": "../src"}), (LAST, {"agent": "agents/my_agent.py", "source": "../src"}),
+], ids=["insert", "append", "for a moment", "insert beside", "append beside"])
+def test_two_agents_that_open_their_own_src_never_share_a_helper(trials, tmp_path, clean_imports, capsys, step, place, late):
+    a, b = two_projects(tmp_path, step, late, **place)
+    a, refused = load_agent(a), None
+    try:
+        b = load_agent(b)
+    except AgentLoadError as error:
+        refused = str(error)
+    assert late or refused, "at the top it shows at loading"
+    assert all(healthy(envelope) for envelope in trials(a, 2))
+    if refused is None:
+        for envelope in trials(b, 2):
+            [failure] = events(envelope, "agent_failed")
+            assert failure["error_type"] == "WrongHelperFile" and envelope.outcome.execution == "INFRA_ERROR"
+            assert "a/src/faultlab_test_tools.py" in failure["message"] and "b/src/faultlab_test_tools.py" in failure["message"]
+            assert str(tmp_path) not in envelope.model_dump_json()
+    else:
+        assert "a/src/faultlab_test_tools.py" in refused and "src/faultlab_test_tools.py" in refused and "two separate commands" in refused
+    assert all(healthy(envelope) for envelope in trials(a, 1)) and "ran b" not in capsys.readouterr().out
+
+
+def test_a_difference_behind_an_equal_helper_is_noticed(tmp_path, clean_imports):
+    a, b = two_projects(tmp_path, FIRST, False, helper="from faultlab_test_deep import WHERE\n", **{"src/faultlab_test_deep.py": "WHERE = {!r}\n"})
+    load_agent(a)
+    with pytest.raises(AgentLoadError, match="may import faultlab_test_deep"):
+        load_agent(b)
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["at the top", "while it runs"])
+@pytest.mark.parametrize("step", [FIRST, LAST, ONCE])
+def test_two_agents_may_use_one_shared_folder_outside_their_own(trials, tmp_path, clean_imports, step, late):
+    a, b = two_projects(tmp_path, step, late, source="../shared")
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / "faultlab_test_tools.py").write_text("import os\nWHERE = os.path.dirname(__file__)\n")
+    a, b = load_agent(a), load_agent(b)
+    for adapter in (a, b, a):
+        assert all(healthy(envelope) for envelope in trials(adapter, 2))
+
+
+def test_a_refused_agent_leaves_nothing_for_the_one_that_stays(trials, tmp_path, clean_imports, capsys):
+    """``b`` puts its folder first and imports another helper before it is refused; ``a`` imports that name later."""
+    more = {"src/faultlab_test_more.py": "WHERE = 'more of {}'\n"}
+    a, b = two_projects(tmp_path, FIRST, False, **more)
+    for target, old, new in ((a, "    pass", "    import faultlab_test_more; print(faultlab_test_more.WHERE)"),
+                             (b, "import faultlab_test_tools", "import faultlab_test_more, faultlab_test_tools")):
+        path = Path(target.rpartition(":")[0])
+        path.write_text(path.read_text().replace(old, new))
+    a, before = load_agent(a), list(sys.path)
+    with pytest.raises(AgentLoadError):
+        load_agent(b)
+    assert sys.path == before and "faultlab_test_more" not in sys.modules
+    assert healthy(trials(a, 1)[0]) and "more of a" in capsys.readouterr().out
 
 
 def test_a_helper_edited_after_loading_a_function_is_named(trials, tmp_path, clean_imports):
