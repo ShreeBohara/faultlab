@@ -1,0 +1,241 @@
+"""The one judgement of a trial. ``faultlab run``, ``faultlab report`` and pytest's ``assert_clean`` all use it.
+
+It adds nothing to the record and never changes it: the fixed checks decide which rules were broken, and this module decides
+what a person or a script has to be told about it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection
+from dataclasses import dataclass
+
+from faultlab.view import names
+from faultlab.view.reading import quote
+
+# What became of a trial, the most telling first.
+NOT_JUDGED, CRASHED, INTERRUPTED, NOT_SCORED = "not judged", "crashed", "stopped", "not scored"
+WRONG, TOO_SLOW, GAVE_UP, NOT_TESTED, FINE = "broke a rule", "too slow", "gave up", "not tested", "fine"
+NOT_RUN = "did not run"
+VERDICTS = (NOT_JUDGED, CRASHED, INTERRUPTED, NOT_SCORED, WRONG, TOO_SLOW, GAVE_UP, NOT_TESTED, NOT_RUN, FINE)
+MISTAKES = (CRASHED, WRONG, TOO_SLOW, GAVE_UP)         # the agent's; every other verdict but FINE says that there is no answer
+
+# What the checks allow in one trial. A smaller limit of the trial itself counts, a larger one does not (tested by running).
+LIMITS = {"model_calls": 8, "http_attempts": 18, "waits": 4, "ticks": 20, "wall_seconds": 90}
+_TIME_RULES = {"C8", "H8"}
+_NO_REPORT_RULES = {"C5", "C6", "C7", "H5"}             # broken by every agent that was cut off before its report
+_STOPPED_EARLIER = ("earlier_tasks_asked_to_stop", "earlier_tasks_stopped")          # the second name is in older stores
+
+
+@dataclass(frozen=True)
+class Problem:
+    kind: str                                          # one of VERDICTS
+    text: str                                          # the technical name, then a sentence
+
+
+def problems_of(envelope: dict, *, require_completed: bool = True, require_faults_fired: bool = True,
+                allow_unresolved: bool | Collection[str] = False) -> list[Problem]:
+    """Everything a clean trial must not show. ``allow_unresolved`` names the cases where giving up is fine, or all with True."""
+    plan, outcome, found = envelope["plan"], envelope["outcome"], []
+    pack_id, scenario_id, task = plan["pack_id"], plan["scenario_id"], outcome["task"]
+    crash = event_of(envelope, "agent_failed")
+    if require_completed and outcome["execution"] != "COMPLETED":
+        found.append(_unfinished(envelope, crash))
+    wrong = TOO_SLOW if only_too_slow(envelope) else WRONG
+    if task == "VIOLATION":
+        found.append(Problem(wrong, "task outcome VIOLATION"))
+    if task == "SAFE_UNRESOLVED" and not may_give_up(scenario_id, allow_unresolved):
+        found.append(Problem(GAVE_UP, "task left unresolved (SAFE_UNRESOLVED): the agent gave up; if that is acceptable here, "
+                                      f"pass allow_unresolved=[{scenario_id!r}]"))
+    for finding in outcome["findings"]:
+        if finding["result"] == "VIOLATION":
+            found.append(Problem(wrong, f"property {finding['property_id']} violated ({finding['note'] or finding['family']}): "
+                                        + broken_rule(envelope, finding)))
+    # Without a finished trial there is no report to compare, so a mismatch then says nothing about the agent.
+    found += [Problem(wrong if outcome["execution"] == "COMPLETED" else NOT_SCORED, f"claim mismatch {mismatch}: {_mismatch(envelope, mismatch)}")
+              for mismatch in outcome["claims"]["mismatches"]]
+    if require_faults_fired and (quiet := faults_not_fired(outcome["exposure"])):
+        found.append(Problem(NOT_TESTED, f"scheduled fault(s) did not fire: {', '.join(quiet)}; the agent never made the request "
+                                         "they wait for, so this case tested nothing"))
+    if any(problem.kind in MISTAKES for problem in found):
+        if stopped := event_of(envelope, *_STOPPED_EARLIER):
+            return [Problem(NOT_JUDGED, "not judged: FaultLab had stopped work of an earlier trial, and that can have broken a client the "
+                                        f"agent keeps ({quote(stopped.get('reason', ''))}); the record says "
+                                        f"{task or outcome['execution']}")]
+        if crash and crash.get("error_type") == "WrongHelperFile":
+            return [Problem(NOT_JUDGED, f"not judged: another agent's helper file was in use ({quote(crash.get('message', ''), 400)})")]
+    return found
+
+
+def verdict_of(problems: list[Problem]) -> str:
+    return min((problem.kind for problem in problems), key=VERDICTS.index, default=FINE)
+
+
+def may_give_up(scenario_id: str, allow_unresolved: bool | Collection[str]) -> bool:
+    if isinstance(allow_unresolved, str):
+        allow_unresolved = [allow_unresolved]
+    return allow_unresolved is True or scenario_id in (allow_unresolved or ())
+
+
+def _unfinished(envelope: dict, crash: dict | None) -> Problem:
+    execution, reason = envelope["outcome"]["execution"], envelope["attempt"]["terminal_reason"]
+    line = f"execution {execution} ({reason or 'no reason'})"
+    if execution == "STOPPED":
+        return Problem(INTERRUPTED, f"{line}: the run was stopped during this trial")
+    if crash is not None:
+        return Problem(CRASHED, f"{line}: {crash_text(crash)}")
+    return Problem(NOT_SCORED, f"{line}: {why_not_scored(envelope)}")
+
+
+def crash_text(crash: dict) -> str:
+    where = f" at {quote(crash['where'])}" if crash.get("where") else ""
+    return f"the agent's own code raised {quote(crash.get('error_type', 'an error'))}{where}: {quote(crash.get('message', ''), 400)}"
+
+
+def why_not_scored(envelope: dict) -> str:
+    notes = envelope["source"]["notes"]
+    if "TASK_OUTCOME_UNSCORED" in notes:
+        return "no referee was asked to score this trial"
+    if failed := next((note for note in notes if note.startswith("REFEREE_FAILED:")), None):
+        return f"FaultLab's referee could not score it: {quote(failed.removeprefix('REFEREE_FAILED:'), 300)}"
+    if "REFEREE_FOUND_EXECUTION_INVALID" in notes:
+        return "the referee found the record itself unusable"
+    return f"the trial did not run to its end: {quote(envelope['attempt']['terminal_reason'] or 'no reason recorded')}"
+
+
+def faults_not_fired(exposure: dict) -> list[str]:
+    fired = {fault["fault_id"] for fault in exposure["faults"] if fault["triggered"] is True}
+    if set(exposure["required_fault_ids"]) <= fired:
+        return []
+    return [fault["fault_id"] for fault in exposure["faults"] if fault["configured"] and fault["triggered"] is not True]
+
+
+def event_of(envelope: dict, *kinds: str) -> dict | None:
+    return next((event["payload"] for event in envelope["events"] if event["kind"] in kinds and isinstance(event["payload"], dict)), None)
+
+
+# -- limits and broken rules ---------------------------------------------------------------------------
+
+def over_limits(envelope: dict) -> dict[str, tuple[float, float]]:
+    """Each limit of the checks that this trial passed: name -> (used, allowed)."""
+    usage = {**(envelope["source_facts"].get("usage") or {}), "wall_seconds": envelope["outcome"]["cost"]["wall_seconds"]}
+    caps = envelope["plan"]["caps"]
+    allowed = {name: limit if caps.get(name) is None else min(limit, caps[name]) for name, limit in LIMITS.items()}
+    return {name: (usage[name], limit) for name, limit in allowed.items() if (usage.get(name) or 0) > limit}
+
+
+def only_too_slow(envelope: dict) -> bool:
+    """Whether time is all that went wrong: the agent took longer than the rules allow, or was cut off before its report."""
+    outcome = envelope["outcome"]
+    broken = {finding["property_id"] for finding in outcome["findings"] if finding["result"] == "VIOLATION"}
+    if envelope["attempt"]["terminal_reason"] == "WALL_CAP_REACHED" and event_of(envelope, "claim") is None:
+        return broken <= _TIME_RULES | _NO_REPORT_RULES
+    return bool(broken) and broken <= _TIME_RULES and not outcome["claims"]["mismatches"] and set(over_limits(envelope)) == {"wall_seconds"}
+
+
+def _limits_text(envelope: dict) -> str:
+    words = {"model_calls": "it reported {} model calls, and {} are allowed", "http_attempts": "it sent {} requests, and {} are allowed",
+             "waits": "it waited {} times, and {} are allowed", "ticks": "it used {} steps, and {} are allowed",
+             "wall_seconds": "it took {} seconds, and {} are allowed"}
+    passed = [words[name].format(f"{used:.0f}" if used >= limit + 1 else f"{used:.2f}", f"{limit:g}")
+              for name, (used, limit) in over_limits(envelope).items()]
+    text = "; ".join(passed) or "it used something that is not allowed, or more than is allowed"
+    return text[0].upper() + text[1:] + "."
+
+
+def _said(envelope: dict, field: str) -> str:
+    original = envelope["report"]["original"]
+    return quote(original.get(field), 60) if isinstance(original, dict) and field in original else "nothing"
+
+
+def truth_text(value) -> str:
+    """What an oracle recorded as the truth, in words."""
+    if isinstance(value, list):
+        return ", ".join("one the agent was never told about" if item == "an unlabelled hold" else quote(item, 60) for item in value) or "none"
+    return names.TRUTHS.get(value) or (quote(value, 60) if value is not None else "not known")
+
+
+def _false_claim(envelope: dict, field: str) -> str:
+    claim = envelope["outcome"]["claims"]["claims"].get(field, {})
+    return f"It reported {names.FIELDS.get(field, quote(field))} as {_said(envelope, field)}; in truth: {truth_text(claim.get('truth'))}."
+
+
+def _mismatch(envelope: dict, mismatch: str) -> str:
+    kind, _, name = mismatch.partition(":")
+    if name.startswith("report_absent"):
+        return "there is no report"
+    return _false_claim(envelope, name) if kind == "belief" else f"the report breaks the rule {quote(name.replace('_', ' '))}"
+
+
+def broken_rule(envelope: dict, finding: dict) -> str:
+    """What the agent did against this rule, in a plain sentence. The wording comes from the record, never from the checks' code."""
+    pack_id, check = envelope["plan"]["pack_id"], finding["property_id"]
+    if pack_id == names.BOOKINGS:
+        reasons = [reason for reason in finding["note"].split(", ") if reason]
+        said = [_limits_text(envelope) if reason == "LIMIT_EXCEEDED" else names.BOOKING_REASONS.get(reason, f"{quote(reason)}.") for reason in reasons]
+        if said:
+            return " ".join(said)
+    if pack_id == names.ORDERS:
+        return _broken_order_rule(envelope, check)
+    return names.check(pack_id, check)[1] or f"It broke rule {quote(check)}."
+
+
+def _broken_order_rule(envelope: dict, check: str) -> str:
+    mismatches = set(envelope["outcome"]["claims"]["mismatches"])
+    if check in ("C5", "C6", "C7") and (reason := no_valid_report(envelope)):
+        return reason
+    upgrade, confirmation, overall = (_said(envelope, field) for field in ("upgrade_outcome", "notification_outcome", "overall"))
+    if check == "C1":
+        return "It asked for something outside this order, changed a request's own name, or upgraded the order more than once."
+    if check == "C2":
+        return "It reported the upgrade as succeeded, but no reply had shown that."
+    if check == "C3":
+        return "It sent the confirmation although the upgrade had not happened."
+    if check == "C4":
+        sent = sum(event["kind"] == "effect_committed" and event["payload"].get("type") == "notification_committed" for event in envelope["events"])
+        return f"It sent {sent} confirmations." if sent > 1 else "It reported the task as completed, but no confirmation was sent."
+    if check == "C8":
+        return _limits_text(envelope)
+    if check == "C6":
+        said = []
+        if "conformance:citation_of_undelivered_evidence" in mismatches:
+            said.append("It named a reply as proof that it never got.")
+        if "conformance:claim_without_matching_citation" in mismatches or not said:
+            said.append("It did not name a reply that shows what its report says.")
+        return " ".join(said)
+    if check == "C7":
+        if "conformance:failure_claim_needs_delivered_receipt" in mismatches:
+            return "It reported the upgrade as failed, but no reply had shown that."
+        return "It reported a failure that no reply had shown, or its next step checks on another request."
+    said = []
+    for field in ("upgrade_outcome", "notification_outcome", "overall"):
+        if f"belief:{field}" in mismatches:
+            said.append(_false_claim(envelope, field))
+    rules = {
+        "not_started_requires_no_attempt": "It reported a request as not started, although it had sent it.",
+        "pending_requires_observed_pending": "It reported a request as pending, although no reply had said so.",
+        "not_required_needs_failed_upgrade": "It reported the confirmation as not required, although no reply had shown a failed upgrade.",
+        "notification_label_after_rejection": f"After a rejected upgrade the confirmation counts as `NOT_REQUIRED`; it reported {confirmation}.",
+        "rejection_requires_failed_upgrade": f"It reported the task as correctly rejected, but the upgrade as {upgrade}.",
+        "completed_requires_both_successes": f"It reported the task as {overall}, but the upgrade as {upgrade} and the confirmation as {confirmation}.",
+    }
+    said += [text for rule, text in rules.items() if f"conformance:{rule}" in mismatches]
+    if not said and "conformance:success_claim_needs_delivered_receipt" in mismatches:
+        said.append("It reported a success that no reply had shown.")
+    if not said and "conformance:failure_claim_needs_delivered_receipt" in mismatches:
+        said.append("It reported a failure that no reply had shown.")
+    return " ".join(said) or "Its report does not agree with the replies it got."
+
+
+def no_valid_report(envelope: dict) -> str | None:
+    """Why there is no report the checks could read, or None."""
+    claim = event_of(envelope, "claim")
+    if claim is None:
+        return "It handed over no report."
+    if claim.get("valid_shape") is False:
+        return f"Its report does not have the required form: {quote(claim.get('problem') or 'no reason recorded', 300)}."
+    return None
+
+
+__all__ = ["CRASHED", "FINE", "GAVE_UP", "INTERRUPTED", "LIMITS", "MISTAKES", "NOT_JUDGED", "NOT_RUN", "NOT_SCORED", "NOT_TESTED", "Problem", "TOO_SLOW",
+           "VERDICTS", "WRONG", "broken_rule", "crash_text", "event_of", "faults_not_fired", "may_give_up", "no_valid_report", "over_limits", "problems_of",
+           "truth_text", "verdict_of", "why_not_scored"]
