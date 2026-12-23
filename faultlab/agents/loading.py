@@ -54,7 +54,7 @@ def load_agent(agent: str | Callable, *, settings: dict | None = None, model: st
             _undo(module, own)
             raise
         return FunctionAgent(function, file_name=path.name, function_name=name, file_sha256=sha256(source).hexdigest(),
-                             own=own, settings=settings, model=model)
+                             own=own, settings=settings, model=model, folder=path.parent)
     if not callable(agent):
         raise AgentLoadError(f'Give a function, or a string such as "my_agent.py:agent", not a {type(agent).__name__}')
     _check(agent, getattr(agent, "__qualname__", type(agent).__name__))
@@ -65,7 +65,7 @@ def load_agent(agent: str | Callable, *, settings: dict | None = None, model: st
     _checked(own.look)
     own.remember()
     return FunctionAgent(agent, file_name=path.name, function_name=name, file_sha256=sha256(source).hexdigest(),
-                         own=own, settings=settings, model=model)
+                         own=own, settings=settings, model=model, folder=path.parent)
 
 
 # -- a file and a function's name ------------------------------------------------------------------------------------

@@ -13,6 +13,7 @@ import weakref
 
 from faultlab.adapters.base import AdapterSpec, BaseAdapter
 from faultlab.agents.briefs import BRIEFS
+from faultlab.agents.folders import Folders
 from faultlab.agents.own_files import Clash, OwnFiles
 from faultlab.agents.runner import ASKED_TO_STOP, Job, Runner, Runners
 from faultlab.agents.task import MAX_REFUSED_CALLS, STALE_TOOL, TRIAL, Bridge, Task, TrialOver, agent_error, limits_for
@@ -31,10 +32,13 @@ class FunctionAgent(BaseAdapter):
     function, the settings given for it, the texts it is shown and this bridge. It does not cover installed packages,
     environment variables, files the code only opens (such as a prompt in a text file), modules whose name is put together
     while the agent runs, or the model behind an API. Name what matters of these in ``settings``.
+
+    What the agent says goes into the record without the folders of the user's computer (see ``folders``).
     """
 
     def __init__(self, function: Callable, *, file_name: str, function_name: str, file_sha256: str, own: OwnFiles | None = None,
-                 settings: dict | None = None, model: str | None = None):
+                 settings: dict | None = None, model: str | None = None, folder: Path | None = None):
+        self._folders = Folders(folder)
         self.function, self._digest, self._runners = function, file_sha256, Runners()
         self._open: set[Bridge] = set()                # the trials of this agent that are running now
         self._own = own
@@ -43,7 +47,7 @@ class FunctionAgent(BaseAdapter):
         identity = {"file_sha256": file_sha256, "own_files": self.own_files, "function": function_name, "settings": settings or {},
                     "bridge": tree_digest(Path(__file__).parent), "max_refused_calls": MAX_REFUSED_CALLS}
         self.spec = AdapterSpec(adapter_id=f"{file_name}:{function_name}"[-200:], version=f"sha256:{file_sha256}",
-                                model=model or MODEL_NOT_DECLARED, packs=list(BRIEFS), settings_digest=content_hash(identity),
+                                model=self._folders.text(model) if model else MODEL_NOT_DECLARED, packs=list(BRIEFS), settings_digest=content_hash(identity),
                                 prompt_digest=content_hash({pack_id: brief.digest for pack_id, brief in BRIEFS.items()}),
                                 description="A Python function run as the agent under test.")
 
@@ -59,7 +63,7 @@ class FunctionAgent(BaseAdapter):
         session.expect_reported_usage()
         self._check_files(session, ran=False)          # before anything is spent on a trial that could not count
         limits = limits_for(session, brief)
-        bridge = Bridge(session, brief, limits, self._open)
+        bridge = Bridge(session, brief, limits, self._open, self._folders)
         run = _Run(self.function, Task(brief, session.intent, limits, bridge), bridge)
         job, cut_off = Job(run.work), True             # cut off: ended by the lab, not by the agent
         self._open.add(bridge)
@@ -149,14 +153,13 @@ class _Run:
         if left:
             self._next_sweep = self.agent_loop.call_later(SWEEP_SECONDS, self._sweep)
 
-    @staticmethod
-    def _failure(error: BaseException) -> AgentError:
+    def _failure(self, error: BaseException) -> AgentError:
         """The agent's own error. A ``TrialOver`` of this trial changes nothing, because the trial has ended already; one that
         arrives while the trial is still open came from a tool of an earlier trial."""
         inner = error
         while isinstance(inner, BaseExceptionGroup):
             inner = inner.exceptions[0]
-        return agent_error(error, STALE_TOOL if isinstance(inner, TrialOver) else None)
+        return agent_error(error, STALE_TOOL if isinstance(inner, TrialOver) else None, folders=self.bridge.folders)
 
     def work(self, runner: Runner) -> None:
         self.runner = runner
@@ -168,7 +171,7 @@ class _Run:
                 self.agent_loop, self.agent_task = runner.loop, main
                 runner.loop.run_until_complete(main)
             else:
-                self.bridge.finish(recordable(result), None)
+                self.bridge.finish(self.bridge.without_folders(*recordable(result)), None)
         except BaseException as error:                 # also SystemExit and the like: this thread is the agent's alone
             runner.broken = self.agent_task is not None and not self.agent_task.done()
             self.bridge.finish(None, self._failure(error))
@@ -191,7 +194,7 @@ class _Run:
         if self.bridge.over is not None:
             asyncio.current_task().cancel()
         try:
-            handed_over = recordable(await awaitable)          # read here: the user's object may be slow, and this is their thread
+            handed_over = self.bridge.without_folders(*recordable(await awaitable))          # read here: the user's object may be slow, and this is their thread
         except BaseException as error:
             self.bridge.finish(None, self._failure(error))
         else:
