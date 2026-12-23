@@ -321,8 +321,10 @@ def test_unmeasured_cost_is_never_shown_as_zero(runs):
 
 
 def test_an_agent_that_reports_calls_without_their_cost(runs):
-    envelope = changed(first(runs("costs", scenarios=["dev-1"], k=2)), lambda e: e["outcome"]["cost"].update(dollars_measured=None))
-    trial = tell_trial(envelope)
+    def no_cost_named(envelope):
+        envelope["outcome"]["cost"].update(dollars_measured=None)
+        envelope["source_facts"]["usage"].update(dollars_reported=0.0)
+    trial = tell_trial(changed(first(runs("costs", scenarios=["dev-1"], k=2)), no_cost_named))
     assert trial.model_calls == 2 and trial.dollars is None and "The agent reported its model calls, but not their cost." in trial.notes
 
 
@@ -380,7 +382,8 @@ def test_a_smaller_time_limit(runs):
 
 def test_costs_that_were_named_only_in_part_are_told_as_the_least(runs):
     from faultlab.core import Caps
-    batch = story_of(runs("names_one_cost", scenarios=["dev-1"], k=2, caps=Caps(model_calls=8, http_attempts=18, wall_seconds=60, dollars=0.01)))
+    batch = story_of(runs("names_one_cost", scenarios=["dev-1"], k=2, batch_dollars=20.0,                # room for both trials
+                          caps=Caps(model_calls=8, http_attempts=18, wall_seconds=60, dollars=0.01)))
     page = render(batch, "s")
     assert "cost: at least $10.00; not every cost was named" in page and "not measured" not in page.lower() and "not their cost" not in page
     assert "The agent named costs of $5.00, but not the cost of every model call." in page

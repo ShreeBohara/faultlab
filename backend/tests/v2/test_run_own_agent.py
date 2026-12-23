@@ -92,11 +92,18 @@ def test_an_own_agent_has_no_money_limit_and_twice_the_time_unless_the_user_says
 
 
 @pytest.mark.parametrize("agent, limits, words", [
-    ("names_one_cost", ("--dollars", "0.01", "--batch-dollars", "0.03"), "It passed its money limit: it reported $5.00, and the limit was $0.01."),
+    ("names_one_cost", ("--dollars", "0.01", "--batch-dollars", "20"), "It passed its money limit: it reported $5.00, and the limit was $0.01."),
     ("three_calls", ("--model-calls", "2"), "It reported 3 model calls, and 2 are allowed.")])
 def test_a_limit_that_the_user_set_and_the_agent_passed_ends_with_4(run, agent, limits, words):
     code, out, _ = run("--agent", f"{OTHERS}:{agent}", "--scenario", "dev-1", "--k", "2", *limits)
     assert code == 4 and "2 of 2 passed a limit" in out and out.count(words) == 1 and "PROBLEMS FOUND" in out
+
+
+def test_a_passed_money_limit_usually_ends_the_run_with_3(run):
+    agent = ("--agent", f"{OTHERS}:names_every_cost", "--scenario", "dev-1", "--k", "3", "--dollars", "0.01")
+    code, out, _ = run(*agent)                                              # the first trial has used up the money of all three
+    assert code == 3 and "PROBLEMS FOUND: 1 of 3 trials went wrong" in out and "2 did not run" in out
+    assert "It passed its money limit: it reported $5.00, and the limit was $0.01." in out
 
 
 def test_the_offered_report_judges_as_the_run_did(run, capsys):

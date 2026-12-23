@@ -147,6 +147,12 @@ def names_one_cost(task):
     return report
 
 
+def names_every_cost(task):
+    report = orders(task)
+    task.record_usage(model_calls=1, dollars=5.0)
+    return report
+
+
 def three_calls(task):
     report = orders(task)
     task.record_usage(model_calls=3, dollars=0)

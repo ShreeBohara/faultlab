@@ -166,6 +166,8 @@ In a checkout, `python -m faultlab` stands for `faultlab`.
 | 130 | Ctrl-C: the current trial is sealed as `STOPPED`, no other starts, and one line on stderr says how many ran and how many are left |
 
 A trial that did not run always gives 3, also when others showed problems; `problems` in the JSON still counts them.
+You often see this when an agent passes `--dollars`: once a trial has used up the money of the whole run, the others do not start. The
+result says PROBLEMS FOUND, and the exit code is 3.
 
 The JSON is the store's summary plus `planned` (how many trials were scheduled), `trials` (the ones that ran, each with its
 `verdict`), `not_run` (attempt id, scenario, lifecycle and reason of each trial that did not), `stopped` (`reason` and `detail`, or
