@@ -4,6 +4,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import tomllib
 from types import SimpleNamespace
 
 import pytest
@@ -217,3 +218,12 @@ def test_the_version_names_faultlab_effectsafe_and_python(capsys):
     import faultlab
     assert cli.main(["--version"]) == 0
     assert capsys.readouterr().out == f"faultlab {faultlab.__version__}, effectsafe {effectsafe.__version__}, Python {sys.version.split()[0]}\n"
+
+
+def test_the_wheel_leaves_out_the_adapters_that_an_install_does_not_offer():
+    settings = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    left_out = settings["tool"]["hatch"]["build"]["exclude"]
+    for name in registry.REPOSITORY_ONLY:
+        assert f"/{registry.ADAPTERS[name][0].replace('.', '/')}.py" in left_out
+    # The name is the module's own path, so that pytest takes the entry point and ``pytest_plugins`` for one plugin.
+    assert settings["project"]["entry-points"]["pytest11"] == {"faultlab.testing.plugin": "faultlab.testing.plugin"}

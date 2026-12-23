@@ -143,7 +143,7 @@ _QUOTED = re.compile(r"(?P<quote>['\"])(?P<path>(?:~?/|[A-Za-z]:\\)[^'\"\n]*)(?P
 
 
 def short_paths(text: str) -> str:
-    """No folder of anybody's computer: ``/Users/ann/work/tools.py`` becomes ``~/…/tools.py``, other full paths ``…/tools.py``.
+    """No folder of anybody's computer: a file below somebody's home becomes ``~/…/tools.py``, any other full path ``…/tools.py``.
 
     It does not ask where this computer's home or project is, so the same store gives the same text everywhere.
     """
