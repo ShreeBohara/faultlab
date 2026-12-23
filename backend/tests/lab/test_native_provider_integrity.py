@@ -6,6 +6,8 @@ from app.lab.budgets import CampaignLedger, BudgetExhausted, StopRequested
 from app.providers.runtime import RuntimeGeneration, RuntimeProviderError
 from test_planned_agent_execution import MODEL, NativeReferenceInputs, planned_campaign, runtime
 
+pytestmark = pytest.mark.slow(part=3)
+
 
 @pytest.fixture
 def anyio_backend(): return 'asyncio'

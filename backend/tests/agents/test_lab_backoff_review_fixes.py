@@ -26,6 +26,8 @@ from app.providers.runtime import RuntimeProviderError
 
 from test_role_transport_retry import NO_CHANGE, PICK, connection_error, setup
 
+pytestmark = pytest.mark.slow(part=3)
+
 
 @pytest.fixture
 def anyio_backend(): return 'asyncio'

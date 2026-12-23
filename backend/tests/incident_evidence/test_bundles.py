@@ -15,6 +15,8 @@ import pytest
 from app.incident_evidence import bundles, payments, runner
 from app.incident_evidence.models import IntegrityError, canonical, digest
 
+pytestmark = pytest.mark.slow(part=5)
+
 
 @pytest.fixture
 def envelope(tmp_path):

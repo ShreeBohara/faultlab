@@ -6,7 +6,7 @@ import pytest
 from app.adapters.journal import allocate_intent
 from app.referee.diagnostics import execute_witness,validate_gap
 
-pytestmark=pytest.mark.localhost_http
+pytestmark = [pytest.mark.localhost_http, pytest.mark.slow(part=3)]
 
 
 def test_real_http_gap_witness_and_available_status_control(tmp_path,simulator_server):

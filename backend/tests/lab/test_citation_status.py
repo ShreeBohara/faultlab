@@ -25,6 +25,8 @@ from test_loop_limits_mechanic_context import bundle
 
 import citation_status_saved as saved
 
+pytestmark = pytest.mark.slow(part=2)
+
 V21 = 'faultlab-native-adapter/v2.1-shown-order-labels'
 
 

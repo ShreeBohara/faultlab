@@ -9,6 +9,8 @@ from app.lab.evidence import EvidenceGateway
 from test_baseline_study import settings
 from test_completion_study import finish, harness
 
+pytestmark = pytest.mark.slow(part=2)
+
 
 @pytest.fixture
 def anyio_backend():

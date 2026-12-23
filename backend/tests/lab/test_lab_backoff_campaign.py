@@ -28,6 +28,8 @@ from app.providers.runtime import RuntimeProviderError
 from test_campaign_transport_retry import Flaky, execute, learn_campaign_v1_rule
 from test_discovery_v2_flow import DELAYED, learn_campaign, owner, raw, request  # noqa: F401  (owner is a fixture)
 
+pytestmark = pytest.mark.slow(part=2)
+
 
 def record_waits(monkeypatch):
     """Replace the backoff wait with a recorder: every wait passes at once and its length is kept."""

@@ -15,6 +15,8 @@ import pytest
 from app.examples.rejected_upgrade import run_example
 from app.local_agents.runner import run_local_agent
 
+pytestmark = pytest.mark.slow(part=4)
+
 
 @pytest.fixture
 def anyio_backend():

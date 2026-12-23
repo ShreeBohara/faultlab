@@ -29,6 +29,8 @@ from app.telemetry.outbox import TelemetryOutbox
 from app.telemetry.tracing import TraceRecorder
 from test_baseline_study import StudyRemoteDouble, settings
 
+pytestmark = pytest.mark.slow(part=5)
+
 
 @pytest.fixture
 def anyio_backend(): return 'asyncio'

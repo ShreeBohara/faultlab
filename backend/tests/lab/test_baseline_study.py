@@ -18,6 +18,8 @@ from app.telemetry.outbox import TelemetryOutbox
 from app.telemetry.evaluations import EvaluationPublisher
 from test_evidence import RemoteTraceDouble
 
+pytestmark = pytest.mark.slow(part=1)
+
 @pytest.fixture
 def anyio_backend(): return 'asyncio'
 

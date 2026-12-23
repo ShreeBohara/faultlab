@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.slow(part=2)
+
 BACKEND = Path(__file__).resolve().parents[2]
 
 GUARD = r'''

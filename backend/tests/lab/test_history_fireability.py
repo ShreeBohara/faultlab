@@ -41,6 +41,8 @@ from test_agent_history import CASES, P, Seeder, case, plan_request, spec
 from test_discovery_v3_flow import Recording
 from test_evaluation import cases, setup
 
+pytestmark = pytest.mark.slow(part=5)
+
 owner = flow.owner
 anyio_backend = flow.anyio_backend
 

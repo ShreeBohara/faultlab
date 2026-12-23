@@ -7,6 +7,8 @@ import pytest
 from app.integrations.regression_runner import inspect_bundle
 from original_loop_fixture import exercise
 
+pytestmark = pytest.mark.slow(part=4)
+
 
 @pytest.fixture
 def anyio_backend():

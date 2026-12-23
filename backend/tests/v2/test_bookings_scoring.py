@@ -27,6 +27,8 @@ from faultlab.packs.bookings.pack import PACK
 from faultlab.referee.bookings import BookingsReferee, checker_digest
 from taskpacks.bookings_move_with_hold import driver, mutants, table
 
+pytestmark = pytest.mark.slow(part=2)
+
 ROOT = Path(__file__).resolve().parents[3]
 CASES = json.loads((ROOT / "taskpacks/bookings_move_with_hold/cases/development.json").read_text())["cases"]
 AGENTS = ["reference", *mutants.MUTANTS]

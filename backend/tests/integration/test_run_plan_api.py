@@ -14,6 +14,8 @@ from app.contracts.models import CampaignRequest
 from app.lab.coordinator import LabCoordinator
 from app.main import create_app
 
+pytestmark = pytest.mark.slow(part=3)
+
 
 def request_for(options):
     return {

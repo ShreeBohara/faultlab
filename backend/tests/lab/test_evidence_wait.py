@@ -34,6 +34,8 @@ from test_counterexample_loop import RECIPE
 from test_discovery_v2_flow import learn_campaign, owner, request  # noqa: F401  (fixture)
 from test_evaluation import FakeRunner
 
+pytestmark = pytest.mark.slow(part=4)
+
 
 def verified_record(episode_id):
     return {'episode_id': episode_id, 'source': 'weave_verified', 'root_call_id': 'fake-root-' + episode_id[-6:],
