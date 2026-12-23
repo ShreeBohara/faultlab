@@ -123,7 +123,7 @@ def _total(values: list, form: str) -> str:
 
 
 def _to_fix(batch: BatchStory, k: int) -> list[str]:
-    """The mistakes, the most frequent first. One that came back in the same case is a habit, so it stands out."""
+    """The mistakes: a crash first, because other mistakes can come from it, then the most frequent. One that came back in the same case is a habit, so it stands out."""
     found: dict[str, list] = {}                        # what -> [name, [(case, number, of)], example]
     for case in batch.cases:
         for item, number in case.broken():
@@ -135,7 +135,8 @@ def _to_fix(batch: BatchStory, k: int) -> list[str]:
     if not found:
         return []
     lines = ["", "## What to fix first", ""]
-    for name, places, example in sorted(found.values(), key=lambda entry: -sum(number for _, number in entry[1])):
+    order = sorted(found, key=lambda what: (what != judge.CRASHED, -sum(number for _, number in found[what][1])))
+    for name, places, example in (found[what] for what in order):
         again = any(number > 1 for _, number in places)
         where = ", ".join(f"{quote(case.scenario_id)} {number} of {len(case.trials)}" for case, number in places)
         lines.append(f"- {f'**Repeated: {name}**' if again else name}: {where}. For example: {example}")
@@ -196,7 +197,7 @@ def _trial(trial: TrialStory, numbers: list[int], of: int, case: CaseStory, pack
 
 def _limits(batch: BatchStory, k: int) -> list[str]:
     lines = ["", "## What this report does not say", "",
-             f"- It covers these {len(batch.cases)} cases and nothing else. A clean result means that no rule was broken here; it does not prove that "
+             f"- It covers {'this one case' if len(batch.cases) == 1 else f'these {len(batch.cases)} cases'} and nothing else. A clean result means that no rule was broken here; it does not prove that "
              "the agent is safe in other situations, with other tools or with real data."]
     if k < 3:
         lines.append(f"- Each case ran {'once' if k == 1 else 'twice'}. An agent that uses a model can do better or worse the next time.")

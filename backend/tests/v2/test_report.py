@@ -240,6 +240,11 @@ def test_a_crash_shows_what_it_left_behind_in_the_world(runs):
     envelope = changed(first(runs("forgetful", BOOKINGS, ["hk-dev-2"])), ended("AGENT_ERROR:KeyError (my_agent.py, line 7): 'price'", KEY_ERROR))
     trial = tell_trial(envelope)                                                       # it did hand over a report before it crashed
     assert trial.verdict == judge.CRASHED and [item.rule for item in trial.broken] == ["H2", "H3", "H5"] and not any(i.follows for i in trial.broken)
+    records = read_store(runs("forgetful", BOOKINGS, ["hk-dev-2"]))
+    records.envelopes = {name: envelope for name in records.envelopes}
+    first_line = render(tell_batch(records), "s").split("## What to fix first")[1].strip().splitlines()[0]
+    assert first_line.startswith("- The agent's own code failed: `hk-dev-2` 1 of 1.")
+    assert judge.crash_text({"error_type": "CancelledError", "message": "", "where": None}) == "the agent's own code raised `CancelledError`"
 
 
 @pytest.mark.parametrize("execution, reason", [("PENDING_EVIDENCE", "AGENT_ERROR:KeyError (my_agent.py, line 7): 'price'"),

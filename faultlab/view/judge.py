@@ -38,7 +38,7 @@ def problems_of(envelope: dict, *, require_completed: bool = True, require_fault
     plan, outcome, found = envelope["plan"], envelope["outcome"], []
     pack_id, scenario_id, task = plan["pack_id"], plan["scenario_id"], outcome["task"]
     if outcome["execution"] != "STOPPED" and (other := wrong_file(envelope)) is not None:
-        return [Problem(NOT_JUDGED, f"not judged: another agent's helper file was in use ({quote(other.get('message', ''), 400)})")]
+        return [Problem(NOT_JUDGED, f"not judged: another agent's helper file may have been in use ({quote(other.get('message', ''), 400)})")]
     crash = crash_of(envelope)
     if crash is not None:                              # first, whatever the record calls such a trial: the rest often only follows from it
         found.append(Problem(CRASHED, f"crashed: {crash_text(crash)}"))
@@ -135,7 +135,8 @@ def follows_from_crash(envelope: dict, finding: dict) -> bool:
 
 def crash_text(crash: dict) -> str:
     where = f" at {quote(crash['where'])}" if crash.get("where") else ""
-    return f"the agent's own code raised {quote(crash.get('error_type', 'an error'))}{where}: {quote(crash.get('message', ''), 400)}"
+    message = f": {quote(crash['message'], 400)}" if crash.get("message") else ""
+    return f"the agent's own code raised {quote(crash.get('error_type', 'an error'))}{where}{message}"
 
 
 def why_not_scored(envelope: dict) -> str:
