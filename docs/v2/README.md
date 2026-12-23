@@ -17,7 +17,7 @@ store readable. This page lists the pieces that exist, each with its evidence.
 | Adapter interface, the deterministic reference adapter, registry, `run` command | `faultlab/adapters`, `faultlab/lab/cli.py` | `ADAPTERS.md` | the reference adapter passes C1 to C8 on every scenario; `faultlab run` to sealed envelopes (tests) |
 | Model Actor adapter: the legacy prompt loop on the session, comparable with the screens | `faultlab/adapters/model_actor.py` | `ADAPTERS.md` | a scripted model passes C1 to C8 with decoded citations; invalid answers, retries and losses behave as the legacy Actor (tests) |
 | pytest plugin and the CI smoke job | `faultlab/testing/plugin.py`, `.github/workflows/ci.yml` | `TESTING.md` | a clean run passes, a lying agent fails with every problem listed (tests); CI runs the offline batch |
-| Test pieces and CI jobs: a core suite, five slow parts, September bookings, `scripts/tests`, install checks | `scripts/test.sh`, `.github/workflows/ci.yml` | `TEST_TRIAGE.md` | a test checks that no backend test falls between the pieces; the new workflow has not run on GitHub yet |
+| Test pieces and CI jobs: a core suite, five slow parts, September bookings, `scripts/tests`, install checks | `scripts/test.sh`, `.github/workflows/ci.yml` | `TEST_TRIAGE.md` | a test checks that no backend test falls between the pieces; the new workflow ran on GitHub on 2026-12-22 and passed on Linux; its Mac install check has not run yet |
 | Replay: recorded inputs in a fresh world, divergence stop, cut points | `faultlab/lab/replay.py` | `EVIDENCE.md` | a replay reproduces the recorded run; a different world stops at the first divergence (tests) |
 | Belief-versus-effect oracle v1 | `faultlab/referee/oracle` | `ORACLE.md` | 144 of 144 agreement with recorded C5/C6 on the Claude screen |
 | effectsafe 0.1 alpha | `effectsafe/` | `EFFECTSAFE.md` | the non-idempotent create, same-bytes resend and no-decay tests; tests for long operations, declared success words, expired keys, failed writes and threads |
@@ -68,7 +68,7 @@ fingerprints that cover all code, a guide, and the published packages. The plan 
   (`model-actor`, `pack-actor`, `claude-agent`), but they need the legacy backend's settings and prices.
 - The rest of the CLI and a reusable CI action (1.7).
 - The rest of the oracle: free-text extraction and calibration.
-- The rest of test triage: GitHub must confirm that the core suite takes under five minutes.
+- The rest of test triage: the core suite takes about 5.6 minutes on GitHub; the target is under five.
 - Exporters with Weave optional (1.11), and docs v2 (1.12).
 
 **Known defects** are listed, with what blocks 0.1, in section 6 of the release plan. The legacy loop still runs the older
