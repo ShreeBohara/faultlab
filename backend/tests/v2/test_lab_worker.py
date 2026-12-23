@@ -362,7 +362,7 @@ def test_the_journal_keeps_a_key_the_pack_already_allocated():
                                         payload={"desired_shipping": "express", "idempotency_key": "upgrade-key-given"}), keyed)
         assert preset["key"] == "upgrade-key-given" and '"idempotency_key":"upgrade-key-given"' in preset["original_bytes"]
         derived = journal.prepare(Intent(operation_id="op-2", action="update_order", scope="order-1", payload={"desired_shipping": "express"}), keyed)
-        assert derived["key"].startswith("key-") and derived["key"] in derived["original_bytes"]
+        assert derived["key"].startswith("effect-send-") and derived["key"] in derived["original_bytes"]
 
 
 def test_the_session_refuses_a_second_report_and_closed_use(store, tmp_path):

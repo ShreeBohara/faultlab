@@ -29,7 +29,13 @@ def digest(value: Any) -> str:
     return sha256(canonical_json(value).encode("utf-8")).hexdigest()
 
 
-def derive_key(namespace: str, intent_hash: str, *, prefix: str = "key") -> str:
+# Says what the key is for: one effect, however often it is sent. The words are chosen for secret scanners too: "key-" and 32 hex
+# digits is the shape of a Mailgun API key. With the digits a key has 44 characters; some providers accept no more than 45.
+KEY_PREFIX = "effect-send"
+OLD_KEY_PREFIX = "key"            # what journals written before release 0.1 hold
+
+
+def derive_key(namespace: str, intent_hash: str, *, prefix: str = KEY_PREFIX) -> str:
     """A deterministic idempotency key for one intent in one namespace (an episode, a workflow run).
 
     Same intent, same namespace, same key: a retry after a lost reply carries the key the provider

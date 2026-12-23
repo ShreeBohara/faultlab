@@ -1,5 +1,6 @@
 """effectsafe: pinned identity, journal-before-wire, a monotonic outcome lattice, bounded recovery rules."""
 import asyncio
+import re
 
 import pytest
 
@@ -26,13 +27,19 @@ def test_identity_is_the_labs_identity_and_keys_are_deterministic():
     assert one.intent_hash != other.intent_hash
     assert derive_key("episode-1", one.intent_hash) == derive_key("episode-1", one.intent_hash)
     assert derive_key("episode-1", one.intent_hash) != derive_key("episode-2", one.intent_hash)
-    assert derive_key("episode-1", one.intent_hash).startswith("key-") and len(derive_key("e", one.intent_hash)) == 36
+    assert derive_key("episode-1", one.intent_hash).startswith("effect-send-") and len(derive_key("e", one.intent_hash)) == 44
+
+
+def test_a_derived_key_does_not_look_like_somebody_elses_secret():
+    # "key-" and 32 hex digits is the shape of a Mailgun API key; some providers accept at most 45 characters.
+    key = derive_key("episode-1", intent().intent_hash)
+    assert re.fullmatch("[a-z0-9-]{1,45}", key) and not re.search("key-[0-9a-f]{32}", key)
 
 
 def test_prepare_pins_the_bytes_and_refuses_a_change():
     with Journal(namespace="episode-1") as journal:
         operation = journal.prepare(intent(), KEYED_WRITE)
-        assert operation["key"].startswith("key-") and operation["key"] in operation["original_bytes"]
+        assert operation["key"].startswith("effect-send-") and operation["key"] in operation["original_bytes"]
         assert journal.prepare(intent(), KEYED_WRITE)["original_bytes"] == operation["original_bytes"]
         with pytest.raises(JournalError, match="cannot change"):
             journal.prepare(intent(desired_shipping="standard"), KEYED_WRITE)
