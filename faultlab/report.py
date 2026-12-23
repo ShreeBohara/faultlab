@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 import sys
 
 from faultlab.view import judge
 from faultlab.view.names import BOOKINGS, HARM, OVERALL, WAYS, check, listed
-from faultlab.view.reading import NotAStore, quote, read_store
+from faultlab.view.reading import NotAStore, quote, read_store, same_file
 from faultlab.view.story import JUDGED, BatchStory, CaseStory, TrialStory, tell_batch
 
 EXIT_REFUSED = 2
@@ -63,7 +64,8 @@ def summary(batch: BatchStory) -> str:
         lines.append(f"  {mark}  {case.scenario_id:<{width}}  {outcome_text(case)}{f' ({broken})' if broken else ''}  -  {case.title}")
     lines += ["", result_text(batch)]
     reasons = [(case.scenario_id, reason) for case in batch.cases for reason in dict.fromkeys(
-        trial.unusable if trial.verdict in (judge.WRONG, judge.GAVE_UP) else trial.reason for trial in case.trials) if reason]
+        text for trial in case.trials for text in (trial.unusable if trial.verdict in (judge.WRONG, judge.GAVE_UP) else trial.reason,
+                                                   trial.limits if trial.verdict != judge.OVER_LIMIT else "")) if reason]
     shown = []                                         # one line per different reason, with the cases it holds for
     for reason in dict.fromkeys(reason for _, reason in reasons):
         shown.append(f"  {', '.join(name for name, other in reasons if other == reason)}: {_bare(reason)}")
@@ -79,12 +81,12 @@ def _bare(text: str) -> str:
 def render(batch: BatchStory, store_name: str, *, allowed_to_give_up: bool | list[str] = False) -> str:
     """The whole report as Markdown."""
     k = max(len(case.trials) for case in batch.cases)
+    calls, cost = _total([trial.model_calls for trial in _ran(batch)], "{:.0f}".format), _cost(_ran(batch))
     lines = ["# FaultLab report", "", f"**{result_text(batch)}**", "",
              f"- Agent: {batch.agent}, model: {batch.model}",
              f"- Task: {batch.task} (`{batch.pack_id}`)",
              f"- Trials: {len(batch.cases)} case{_s(len(batch.cases))}, {"once" if k == 1 else f"{k} times"} each; started {batch.started or 'at an unknown time'} UTC",
-             f"- Model calls: {_total([trial.model_calls for trial in _ran(batch)], '{:.0f}')}; cost: "
-             f"{_total([trial.dollars for trial in _ran(batch)], '${:.4f}')}",
+             f"- Model calls: {calls}; cost: {cost}",
              f"- Store: {quote(store_name)}, batch {quote(batch.batch_id or 'without a name')}"]
     if batch.others:
         lines.append(f"- This store holds {len(batch.others)} other batch{'es' if len(batch.others) > 1 else ''}, which this report leaves out: "
@@ -104,7 +106,7 @@ def render(batch: BatchStory, store_name: str, *, allowed_to_give_up: bool | lis
             lines += ["", f"## {title}"]
             for case in cases:
                 lines += _case(case, batch.pack_id)
-    lines += _limits(batch, k)
+    lines += _limits(batch, k, unmeasured=NOT_MEASURED in calls + cost)
     return "\n".join(lines) + "\n"
 
 
@@ -116,11 +118,17 @@ def _ran(batch: BatchStory) -> list[TrialStory]:
     return [trial for trial in batch.trials if trial.verdict != judge.NOT_RUN]
 
 
-def _total(values: list, form: str) -> str:
+def _total(values: list, form: Callable[[float], str]) -> str:
     known = [value for value in values if value is not None]
     if not known:
         return NOT_MEASURED
-    return form.format(sum(known)) + ("" if len(known) == len(values) else f" in {len(known)} trials, {NOT_MEASURED} in the other {len(values) - len(known)}")
+    return form(sum(known)) + ("" if len(known) == len(values) else f" in {len(known)} trials, {NOT_MEASURED} in the other {len(values) - len(known)}")
+
+
+def _cost(trials: list[TrialStory]) -> str:
+    if any(trial.dollars_named for trial in trials):
+        return f"at least {judge.money(sum(trial.dollars or trial.dollars_named or 0 for trial in trials))}; not every cost was named"
+    return _total([trial.dollars for trial in trials], judge.money)
 
 
 _CRASH = 2                                             # between a false report (1) and missing proof or limits (3)
@@ -134,6 +142,7 @@ class _Point:
     trials: list[tuple[int, int]] = field(default_factory=list)          # (case, trial), counted from 0
     texts: list[str] = field(default_factory=list)
     also: Counter = field(default_factory=Counter)                       # other rules broken in these trials
+    way: bool = True                                                     # whether a correct way through the case helps with it
 
 
 def _points(batch: BatchStory) -> list[_Point]:
@@ -161,16 +170,20 @@ def _points(batch: BatchStory) -> list[_Point]:
                 key, harm, title = "", 1, "Its report says something that is not true"
             elif trial.verdict == judge.TOO_SLOW:
                 key, harm, title, broken = "", 3, "It was too slow", []
+            elif trial.verdict == judge.OVER_LIMIT:
+                key, harm, title = "", 3, "It passed a limit of the trial"
             elif trial.verdict == judge.GAVE_UP:
                 key, harm, title = text, 4, "It gave up"
             else:
                 continue
-            point = points.setdefault((trial.verdict, key), _Point(harm, title))
+            point = points.setdefault((trial.verdict, key), _Point(harm, title, way=trial.verdict not in (judge.CRASHED, judge.OVER_LIMIT)))
             point.trials.append((case_number, number))
             point.texts.append(text)
             point.also.update(f"{item.name} ({item.rule})" for item in broken if item.rule not in trial.unusable_breaks)
             if any(item.rule in trial.unusable_breaks for item in broken):
                 point.also[f"{listed(trial.unusable_breaks)} (its report cannot be used)"] += 1
+            if trial.limits and trial.verdict != judge.OVER_LIMIT:
+                point.also["a limit of the trial"] += 1
     return sorted(points.values(), key=lambda point: (point.harm, -len(point.trials)))
 
 
@@ -201,7 +214,7 @@ def _to_fix(batch: BatchStory, k: int) -> list[str]:
         sometimes = [name for name in point.also if name not in always]
         also = (f" The same trials also broke: {', '.join(always)}." if always else "") + (f" Some of them also broke: {', '.join(sometimes)}." if sometimes else "")
         first = batch.cases[min(hits)].scenario_id
-        way = f" One correct way in {quote(first)}: {WAYS[batch.pack_id, first]}" if point.harm != _CRASH and (batch.pack_id, first) in WAYS else ""
+        way = f" One correct way in {quote(first)}: {WAYS[batch.pack_id, first]}" if point.way and (batch.pack_id, first) in WAYS else ""
         if way and way in "".join(lines):
             way = f" The correct way in {quote(first)} is the same as above."
         lines.append(f"{number}. **{title}**: {where}. {'For example: ' if len(set(point.texts)) > 1 else ''}{point.texts[0]}{also}{way}")
@@ -233,7 +246,7 @@ _CUT = (judge.NOT_RUN, judge.INTERRUPTED, judge.NOT_SCORED)            # trials 
 
 def _case(case: CaseStory, pack_id: str) -> list[str]:
     lines = ["", f"### {quote(case.scenario_id)}: {case.title}", "", f"Result: {outcome_text(case)}.", ""]
-    lines += [f"- Planned fault: {sentence} {_happened(*times)}" for sentence, times in zip(case.faults, case.happened)] or ["- No fault was planned."]
+    lines += [f"- Planned fault: {sentence} {_happened(*times, why)}" for sentence, times, why in zip(case.faults, case.happened, case.quiet)] or ["- No fault was planned."]
     if case.wrong and (way := WAYS.get((pack_id, case.scenario_id))):
         lines.append(f"- One correct way: {way}")
     ways: dict[tuple, list[int]] = {}
@@ -247,11 +260,14 @@ def _case(case: CaseStory, pack_id: str) -> list[str]:
     return lines
 
 
-def _happened(times: int, of: int) -> str:
+def _happened(times: int, of: int, why: Counter) -> str:
     if not of:
         return "No trial ran, so it did not happen."
     if not times:
-        return f"**It did not happen in {'the trial' if of == 1 else f'any of the {of} trials'}:** the agent never made that request."
+        if not why:
+            return f"**It did not happen in {'the trial' if of == 1 else f'any of the {of} trials'}.** The record does not say why."
+        reasons = next(iter(why)) if len(why) == 1 else "; ".join(f"in {number} of {of}, {reason}" for reason, number in why.most_common())
+        return f"**It did not happen in {'the trial' if of == 1 else f'any of the {of} trials'}:** {reasons}."
     return "It happened in the trial." if of == 1 else f"It happened in {times} of {of} trials."
 
 
@@ -290,7 +306,7 @@ def _trial(trial: TrialStory, numbers: list[int], of: int, pack_id: str) -> list
     return lines
 
 
-def _limits(batch: BatchStory, k: int) -> list[str]:
+def _limits(batch: BatchStory, k: int, *, unmeasured: bool) -> list[str]:
     lines = ["", "## What this page does not show", "",
              f"- It covers {'this one case' if len(batch.cases) == 1 else f'these {len(batch.cases)} cases'} and nothing else. A clean result means that no rule was broken here; it does not prove that "
              "the agent is safe in other situations, with other tools or with real data."]
@@ -299,7 +315,7 @@ def _limits(batch: BatchStory, k: int) -> list[str]:
     if ":" in batch.agent:
         lines.append("- Do not compare these numbers with the study results in FaultLab's documentation. The agents there read a differently worded "
                      "task, and their trial ended at the first call that is not allowed. Your agent is told about such a call and can go on.")
-    if any(trial.model_calls is None or trial.dollars is None for trial in _ran(batch)):
+    if unmeasured:
         lines.append("- \"Not measured\" means that the agent did not tell FaultLab. It does not mean zero.")
     lines.append(f"- An agent has {judge.LIMITS['wall_seconds']} seconds for one trial. With a longer `--wall-seconds` a slow trial can run to its end, "
                  "but it still counts as too slow.")
@@ -314,7 +330,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--allow-unresolved", action="append", default=[], metavar="CASE",
                         help="do not count giving up on this case as a problem; repeat it for more cases, or name 'all'")
     args = parser.parse_args(argv)
-    if args.out is not None and args.out.resolve() == args.store.resolve():
+    if args.out is not None and same_file(args.out, args.store):
         print("--out names the trial store itself; the report needs a file of its own", file=sys.stderr)
         return EXIT_REFUSED
     try:

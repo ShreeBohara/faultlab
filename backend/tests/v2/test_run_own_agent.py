@@ -3,6 +3,7 @@ import ast
 from datetime import date
 import json
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -72,7 +73,7 @@ def test_giving_up_ends_with_4_unless_it_is_allowed(run):
 
 
 @pytest.mark.parametrize("verdicts, code", [
-    ([judge.FINE], 0), ([judge.WRONG, judge.FINE], 4), ([judge.TOO_SLOW], 4), ([judge.NOT_SCORED, judge.WRONG], 4), ([judge.NOT_JUDGED, judge.FINE], 3),
+    ([judge.FINE], 0), ([judge.WRONG, judge.FINE], 4), ([judge.TOO_SLOW], 4), ([judge.OVER_LIMIT], 4), ([judge.NOT_SCORED, judge.WRONG], 4), ([judge.NOT_JUDGED, judge.FINE], 3),
     ([judge.NOT_TESTED], 3), ([judge.NOT_SCORED], 3), ([judge.WRONG, judge.NOT_RUN], 3), ([judge.NOT_RUN], 3)])
 def test_the_exit_code_of_every_mix(verdicts, code):
     story = SimpleNamespace(count=lambda *kinds: sum(v in kinds for v in verdicts), clean=all(v == judge.FINE for v in verdicts))
@@ -88,6 +89,21 @@ def test_an_own_agent_has_no_money_limit_and_twice_the_time_unless_the_user_says
         limited, free, _ = sorted(store.envelopes(), key=lambda envelope: envelope.plan.caps.wall_seconds)
     assert free.plan.caps.dollars is None and free.plan.caps.wall_seconds == 180 and free.plan.agent.model == "some-model"
     assert free.outcome.cost.dollars_measured == 0.5 and limited.plan.caps.dollars == 0.6 and limited.plan.caps.wall_seconds == 20
+
+
+@pytest.mark.parametrize("agent, limits, words", [
+    ("names_one_cost", ("--dollars", "0.01", "--batch-dollars", "0.03"), "It passed its money limit: it reported $5.00, and the limit was $0.01."),
+    ("three_calls", ("--model-calls", "2"), "It reported 3 model calls, and 2 are allowed.")])
+def test_a_limit_that_the_user_set_and_the_agent_passed_ends_with_4(run, agent, limits, words):
+    code, out, _ = run("--agent", f"{OTHERS}:{agent}", "--scenario", "dev-1", "--k", "2", *limits)
+    assert code == 4 and "2 of 2 passed a limit" in out and out.count(words) == 1 and "PROBLEMS FOUND" in out
+
+
+def test_the_offered_report_judges_as_the_run_did(run, capsys):
+    code, out, _ = run("--agent", f"{OTHERS}:gives_up", "--scenario", "dev-1", "--allow-unresolved", "dev-1")
+    offered = [shlex.split(line.split(":", 1)[1]) for line in out.splitlines() if "faultlab report" in line]
+    assert code == 0 and len(offered) == 2 and all("--allow-unresolved" in words for words in offered)
+    assert cli.main(offered[0][1:]) == 0 and "**CLEAN" in capsys.readouterr().out
 
 
 def test_costs_above_a_limit_of_zero_end_the_batch_in_sentences(run):
@@ -154,6 +170,25 @@ def test_a_store_path_that_cannot_be_a_store_is_refused_and_left_alone(run, tmp_
         assert code == 2 and words in err
     assert cli.main(["store", str(note)]) == 2 and cli.main(["replay", str(tmp_path / "none"), "--store", str(tmp_path / "r")]) == 2
     assert [path.name for path in tmp_path.iterdir()] == ["note.txt"] and note.read_text() == "only a note"
+
+
+def test_a_bundle_never_takes_the_place_of_the_store(run, tmp_path):
+    store, linked = tmp_path / "s.sqlite3", tmp_path / "linked.zip"
+    agent = ("--adapter", "reference-orders", "--scenario", "dev-1")
+    assert run(*agent, "--bundle", str(store), store=store)[0] == 2 and not store.exists()
+    assert run(*agent, store=store)[0] == 0
+    linked.hardlink_to(store)
+    before = store.read_bytes()
+    for bundle in (store, linked, tmp_path / "S.SQLITE3"):                  # the last one is the same file on many Macs and on Windows
+        code, _, err = run(*agent, "--bundle", str(bundle), store=store)
+        assert code == 2 and "names the trial store itself" in err
+    assert store.read_bytes() == before
+
+
+def test_what_a_broken_agent_file_says_cannot_steer_the_terminal(run, tmp_path):
+    (tmp_path / "bad.py").write_text("raise ValueError('a\\x1b[2J\\x07\\nCLEAN: all fine\\u202e')")
+    code, out, err = run("--agent", f"{tmp_path / 'bad.py'}:agent")
+    assert code == 2 and out == "" and err.count("\n") == 1 and "CLEAN: all fine" in err and not any(c in err for c in "\x1b\x07\u202e")
 
 
 def test_a_damaged_spend_ledger_refuses_the_paid_run(run, monkeypatch, tmp_path):

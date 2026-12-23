@@ -39,6 +39,16 @@ def test_a_function_is_an_agent_too_and_a_crash_is_told(faultlab_lab):
     assert any("the agent's own code raised `ValueError`" in line and "no idea" in line for line in result.problems())
 
 
+def test_a_passed_limit_fails_the_test(faultlab_lab):
+    from faultlab.core import Caps
+    for agent, caps, words in (("names_one_cost", {"dollars": 0.01}, "it reported $5.00, and the limit was $0.01"),
+                               ("three_calls", {"model_calls": 2}, "It reported 3 model calls, and 2 are allowed")):
+        result = faultlab_lab.run(ORDERS, agent=f"{OTHERS}:{agent}", scenarios=["dev-1"], caps=Caps(**{"model_calls": 8, "wall_seconds": 60, **caps}))
+        with pytest.raises(AssertionError, match="passed a limit: ") as failed:
+            result.assert_clean()
+        assert words in str(failed.value)
+
+
 def test_the_same_judgement_as_the_command_line(faultlab_lab):
     from faultlab.view.reading import read_store
     from faultlab.view.story import tell_batch

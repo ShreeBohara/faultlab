@@ -18,6 +18,7 @@ import unicodedata
 
 from faultlab.core.canonical import content_hash
 
+_DAMAGED = (ValueError, KeyError, TypeError, AttributeError)           # what reading spoiled JSON can end with
 NEEDED = {"attempts", "batches", "envelopes", "plans"}
 
 
@@ -55,26 +56,48 @@ def _open(path: Path):
     both are copied and the copy is read. The copy is taken again when the store changed meanwhile.
     """
     with tempfile.TemporaryDirectory(prefix="faultlab-") as folder:
-        source, wal = path, Path(f"{path}-wal")
-        if wal.exists() and wal.stat().st_size:
-            source = Path(folder) / "copy.sqlite3"
-            for _ in range(20):
-                before = _state(path, wal)
-                shutil.copyfile(path, source)
-                if wal.exists():
-                    shutil.copyfile(wal, f"{source}-wal")
-                if before == _state(path, wal):
-                    break
-            else:
-                raise NotAStore(f"{path} is being written right now. Try again when the run has ended")
+        wal = Path(f"{path}-wal")
+        source = _copy(path, wal, Path(folder)) if wal.exists() and wal.stat().st_size else path
         try:
             how = "mode=ro&immutable=1" if source == path else "mode=rw"
             with closing(sqlite3.connect(f"{source.resolve().as_uri()}?{how}", uri=True)) as db:
                 db.row_factory = sqlite3.Row
                 db.execute("SELECT count(*) FROM sqlite_master").fetchone()
                 yield db
+        except NotAStore:
+            raise
         except sqlite3.DatabaseError as error:
             raise NotAStore(f"{path} is not a trial store, or it is damaged ({error})") from error
+        except _DAMAGED as error:                      # the file is a database, but what stands in it is no record
+            raise NotAStore(f"{path} is damaged: a record in it cannot be read ({type(error).__name__})") from error
+
+
+@contextmanager
+def copy_of(path):
+    """The path of a copy of the store, for code that opens a store to write. The store itself and its side files stay as they are."""
+    with tempfile.TemporaryDirectory(prefix="faultlab-") as folder:
+        yield _copy(Path(path), Path(f"{path}-wal"), Path(folder))
+
+
+def _copy(path: Path, wal: Path, folder: Path) -> Path:
+    copy, copied_wal = folder / "copy.sqlite3", folder / "copy.sqlite3-wal"
+    for _ in range(20):
+        before = _state(path, wal)
+        shutil.copyfile(path, copy)
+        copied_wal.unlink(missing_ok=True)
+        if wal.exists():
+            shutil.copyfile(wal, copied_wal)
+        if before == _state(path, wal):
+            return copy
+    raise NotAStore(f"{path} is being written right now. Try again when the run has ended")
+
+
+def same_file(one, other) -> bool:
+    """Whether two paths lead to one file: by its name, by a link of any kind, or by another spelling where case does not count."""
+    one, other = Path(one), Path(other)
+    if one.exists() and other.exists():
+        return one.samefile(other)
+    return str(one.resolve()).casefold() == str(other.resolve()).casefold()
 
 
 def _state(*paths: Path) -> list:
@@ -104,10 +127,15 @@ def read_store(path, batch_id: str | None = None) -> Records:
             raise NotAStore(f"{path} holds no batch {batch_id}. It holds: {', '.join(known) or 'none'}")
         chosen = next((b for b in batches if b["batch_id"] == batch_id), batches[-1] if batches else None)
         where, values = ("WHERE batch_id=?", (chosen["batch_id"],)) if chosen else ("", ())
-        attempts = [json.loads(row["value"]) for row in db.execute(f"SELECT value FROM attempts {where} ORDER BY position, rowid", values)]
+        rows = db.execute(f"SELECT attempt_id, value FROM attempts {where} ORDER BY position, rowid", values).fetchall()
+        attempts = [json.loads(row["value"]) for row in rows]
+        if [attempt["attempt_id"] for attempt in attempts] != [row["attempt_id"] for row in rows]:
+            raise NotAStore(f"{path} is damaged: a trial in it has two names")
         if not attempts:
             raise NotAStore(f"{path} holds no trials")
         plans = {row["plan_hash"]: json.loads(row["value"]) for row in db.execute("SELECT plan_hash, value FROM plans")}
+        if any(content_hash(plans[attempt["plan_hash"]]) != attempt["plan_hash"] for attempt in attempts):
+            raise NotAStore(f"{path} is damaged: a plan in it is not the one that was written")
         envelopes = {}
         for attempt in attempts:
             row = db.execute("SELECT value, digest FROM envelopes WHERE attempt_id=?", (attempt["attempt_id"],)).fetchone()
@@ -162,6 +190,11 @@ def short_paths(text: str) -> str:
     return _PATH.sub(short, _QUOTED.sub(whole, text))
 
 
+def one_line(text: str) -> str:
+    """The text without line breaks and without hidden, direction-changing or control characters: safe to print on a terminal."""
+    return " ".join("".join(" " if c.isspace() else c for c in text if c.isspace() or unicodedata.category(c)[0] != "C").split())
+
+
 def quote(value, limit: int = 200) -> str:
     """A value from a record as one short line in backticks.
 
@@ -169,10 +202,8 @@ def quote(value, limit: int = 200) -> str:
     line break, no table bar and no hidden or direction-changing character.
     """
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, sort_keys=True)
-    text = short_paths(text)
-    text = "".join(" " if c.isspace() else c for c in text if c.isspace() or unicodedata.category(c)[0] != "C")
-    text = " ".join(text.split()).replace("`", "'").replace("|", "¦")
+    text = one_line(short_paths(text)).replace("`", "'").replace("|", "¦")
     return f"`{text if len(text) <= limit else text[:limit - 1] + '…'}`" if text else "(empty)"
 
 
-__all__ = ["NotAStore", "Records", "quote", "read_store", "records_of", "short_paths", "store_problem"]
+__all__ = ["NotAStore", "Records", "copy_of", "one_line", "quote", "read_store", "records_of", "same_file", "short_paths", "store_problem"]

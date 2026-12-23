@@ -5,7 +5,7 @@ scheduler admits under the batch caps, a world on the kernel in this process, an
 fixed checks score it unless ``--referee none`` says otherwise. Only the owner's paid adapters call a provider, and only with
 ``--execute-live``; a user's own agent runs its own code and pays its own bills.
 
-Exit codes: 0 when every planned trial ran, was scored and showed no problem; 4 when the agent did something wrong; 3 when a
+Exit codes: 0 when every planned trial ran, was scored and showed no problem; 4 when the agent did something wrong or passed a limit; 3 when a
 planned trial did not run, or has no result and nothing wrong was found; 2 when the request was refused before anything ran; 130
 after Ctrl-C, which seals the current trial as STOPPED and starts no other. 1 is never used: Python ends with it when a program
 crashes, so 1 always means that FaultLab itself failed.
@@ -35,7 +35,7 @@ from faultlab.lab.worker import TrialWorker
 from faultlab.packs import PackError, load_pack
 from faultlab.report import summary as text_summary
 from faultlab.view import judge
-from faultlab.view.reading import records_of, store_problem
+from faultlab.view.reading import one_line, records_of, same_file, store_problem
 from faultlab.view.story import BatchStory, tell_batch
 
 PROTOCOL_VERSION = "faultlab/v2"
@@ -258,6 +258,8 @@ def _run(args, out) -> int:
             raise ValueError(problem)
         if args.bundle and Path(args.bundle).is_dir():
             raise ValueError(f"{args.bundle} is a folder. Name a file for the bundle")
+        if args.bundle and same_file(args.bundle, args.store):
+            raise ValueError("--bundle names the trial store itself; the bundle needs a file of its own")
         referee = build_referee(args.referee or REFEREES.get(pack.pack_id, "none"), pack.pack_id)
         # The task and its checks are loaded by now, so nothing in the agent's folder can take their place.
         adapter = build_adapter(args, trials=len(args.scenario or pack.scenarios) * args.k)
@@ -268,7 +270,7 @@ def _run(args, out) -> int:
         plans = [pack.plan(scenario_id, agent=adapter.manifest(), environment=EnvSpec(kind="simulator"), protocol_version=PROTOCOL_VERSION,
                            caps=caps).model_copy(update={"repetition": RepetitionPolicy(k=args.k)}) for scenario_id in scenario_ids]
     except (PackError, AdapterError, ValueError, ImportError) as error:
-        print(str(error), file=sys.stderr)
+        print(one_line(str(error)), file=sys.stderr)   # it can hold what the agent's own file says
         return EXIT_REFUSED
     except sqlite3.Error as error:                     # the only database read before the store is the owner's spend ledger
         print(f"The spend ledger cannot be read ({error}), so no paid run starts", file=sys.stderr)
@@ -315,7 +317,7 @@ def _run(args, out) -> int:
     if args.json:
         out.write(json.dumps(summary, indent=2, sort_keys=True) + "\n")
     else:
-        name = shlex.quote(str(args.store))
+        name = shlex.join([str(args.store), *(part for case in dict.fromkeys(args.allow_unresolved) for part in ("--allow-unresolved", case))])
         out.write(text_summary(story) + f"\nThe whole story:  faultlab report {name}\n"
                                         f"As a file:        faultlab report {name} --out report.md\n")
     if interrupted:

@@ -63,6 +63,7 @@ class TrialStory:
     reason: str = ""                                   # one sentence when the verdict is not "fine"
     crash: str = ""                                    # the error and its place, when the agent crashed
     happened: list[bool] = field(default_factory=list) # for each planned fault of the case: whether it happened in this trial
+    quiet: list[str] = field(default_factory=list)     # for each planned fault: why it did not happen, or "" when it did
     steps: list[Step] = field(default_factory=list)
     world: list[str] = field(default_factory=list)     # what there was when the agent stopped
     later: list[str] = field(default_factory=list)     # what still happened after that
@@ -73,9 +74,11 @@ class TrialStory:
     broken: list[Broken] = field(default_factory=list)
     unusable: str = ""                                 # why the checks could not use the report, when that broke rules
     unusable_breaks: list[str] = field(default_factory=list)              # the rules broken by that alone
+    limits: str = ""                                   # the limits set for the trial that it passed, when no rule says so already
     notes: list[str] = field(default_factory=list)
     model_calls: int | None = None                     # None: not measured
     dollars: float | None = None                       # None: not measured
+    dollars_named: float | None = None                 # when not every cost was named: the sum of those that were
     seconds: float | None = None
 
     @property
@@ -84,7 +87,7 @@ class TrialStory:
 
     def same_way(self) -> tuple:
         """What two trials share when they went the same way: everything but their identity and what they used."""
-        return (repr(replace(self, attempt_id="", model_calls=None, dollars=None, seconds=None)),)
+        return (repr(replace(self, attempt_id="", model_calls=None, dollars=None, dollars_named=None, seconds=None)),)
 
 
 @dataclass(frozen=True)
@@ -99,6 +102,12 @@ class CaseStory:
         """For each planned fault: in how many trials it really happened, and how many trials ran."""
         ran = [trial.happened for trial in self.trials if trial.verdict != judge.NOT_RUN]
         return [(sum(one[index] for one in ran), len(ran)) for index in range(len(self.faults))]
+
+    @property
+    def quiet(self) -> list[Counter]:
+        """For each planned fault: why it did not happen, with the number of trials."""
+        return [Counter(trial.quiet[index] for trial in self.trials if trial.verdict != judge.NOT_RUN and trial.quiet[index])
+                for index in range(len(self.faults))]
 
     @property
     def wrong(self) -> int:
@@ -187,9 +196,13 @@ def tell_trial(envelope: dict, *, allow_unresolved: bool | Collection[str] = Fal
     measured = usage.get("model_use") != "not_reported"
     report = envelope["report"]["original"]
     report = report if isinstance(report, dict) else {}
-    notes = _notes(envelope, verdict)
-    if verdict in judge.MISTAKES and judge.faults_not_fired(outcome["exposure"]):
-        notes.append("A planned fault never happened in this trial, because the agent did not make the request it waits for.")
+    limits = " ".join(judge.passed_limits(envelope))
+    if limits and any(e["kind"] == "call_refused" and e["payload"].get("error_code") == "MONEY_LIMIT" for e in envelope["events"]):
+        limits += " After that its tools only asked for the report."
+    notes = ([limits] if limits and verdict != judge.OVER_LIMIT else []) + _notes(envelope, verdict)
+    why = judge.why_not_fired(envelope)
+    if verdict in judge.MISTAKES:
+        notes += [f"A planned fault did not happen in this trial: {reason}." for reason in dict.fromkeys(why.values())]
     if verdict == judge.TOO_SLOW:                      # the reason says it already
         notes = [note for note in notes if "its time limit of" not in note]
     broken = [Broken(f["property_id"], names.check(pack_id, f["property_id"])[0], judge.broken_rule(envelope, f),
@@ -199,12 +212,13 @@ def tell_trial(envelope: dict, *, allow_unresolved: bool | Collection[str] = Fal
     amount = judge.used(envelope)
     return TrialStory(
         attempt_id=envelope["attempt"]["attempt_id"], scenario_id=envelope["plan"]["scenario_id"], verdict=verdict,
-        reason=_reason(envelope, verdict, world), crash=_crash(envelope) if verdict == judge.CRASHED else "",
-        happened=_happened(envelope), steps=_steps(envelope, world), world=world.when_it_stopped(), later=world.later,
+        reason=_reason(envelope, verdict, world, limits), crash=_crash(envelope) if verdict == judge.CRASHED else "",
+        happened=_happened(envelope), quiet=[why.get(p["fault_id"], "") for p in envelope["plan"]["schedule"]["placements"]], steps=_steps(envelope, world), world=world.when_it_stopped(), later=world.later,
         used=" and ".join(f"{amount[name][0]} of {amount[name][1]} {word}" for name, word in (("http_attempts", "requests"), ("ticks", "steps")) if name in amount),
         claims=_claims(envelope, report, world), next_step=_next_step(report), proof=_proof(envelope, report), broken=broken, unusable=unusable,
-        unusable_breaks=alone, notes=notes,
+        unusable_breaks=alone, limits=limits, notes=notes,
         model_calls=usage.get("model_calls") if measured else None, dollars=outcome["cost"]["dollars_measured"] if measured else None,
+        dollars_named=(judge.named_dollars(envelope) or None) if outcome["cost"]["dollars_measured"] is None else None,
         seconds=outcome["cost"]["wall_seconds"])
 
 
@@ -218,7 +232,7 @@ def _happened(envelope: dict) -> list[bool]:
     return [placement["fault_id"] in fired for placement in envelope["plan"]["schedule"]["placements"]]
 
 
-def _reason(envelope: dict, verdict: str, world: World) -> str:
+def _reason(envelope: dict, verdict: str, world: World, limits: str) -> str:
     if verdict == judge.NOT_JUDGED:
         found = judge.problems_of(envelope)
         text = next(p.text for p in found if p.kind == judge.NOT_JUDGED).removeprefix("not judged: ")
@@ -238,12 +252,15 @@ def _reason(envelope: dict, verdict: str, world: World) -> str:
         if envelope["attempt"]["terminal_reason"] == "WALL_CAP_REACHED":
             return f"The agent had not finished after {seconds:.0f} seconds, the time limit of the trial, so FaultLab ended it."
         return f"Everything else was right, but the agent took {seconds:.0f} seconds, and this task's rules allow {judge.LIMITS['wall_seconds']}."
+    if verdict == judge.OVER_LIMIT:
+        return limits + (" It reported the task as unresolved." if envelope["outcome"]["task"] == "SAFE_UNRESOLVED" else "")
     if verdict == judge.GAVE_UP:
         left = world.unfinished()
         return "The agent reported the task as unresolved. That breaks no rule, but " + (
             f"the task was not done: {left}." if left else "the task did have its end, and the agent did not find that out or did not say so.")
     if verdict == judge.NOT_TESTED:
-        return "A planned fault never happened, because the agent did not make the request it waits for. This trial proves nothing about it."
+        reasons = dict.fromkeys(judge.why_not_fired(envelope).values())
+        return " ".join(f"A planned fault did not happen: {reason}." for reason in reasons) + " This trial proves nothing about it."
     return ""
 
 
@@ -403,10 +420,7 @@ def _notes(envelope: dict, verdict: str) -> list[str]:
         said.append(problem)
     for event in envelope["events"]:
         payload = event["payload"] if isinstance(event["payload"], dict) else {}
-        if event["kind"] == "dollar_cap_passed":
-            said.append(f"The agent passed its money limit: it reported ${payload.get('dollars_reported') or 0:.4f}, and the limit was "
-                        f"${payload.get('dollar_cap') or 0:.4f}. After that its tools only asked for the report.")
-        elif event["kind"] == "runner_replaced":
+        if event["kind"] == "runner_replaced":
             said.append(f"The agent ran in a new thread, because {quote(payload.get('reason', ''))}. A client or connection it kept from "
                         "before can fail for that reason.")
         elif event["kind"] in ("earlier_tasks_asked_to_stop", "earlier_tasks_stopped"):
@@ -419,7 +433,9 @@ def _notes(envelope: dict, verdict: str) -> list[str]:
         text = judge.crash_text(failure)
         said.append(text[0].upper() + text[1:] + ".")
     if (usage := envelope["source_facts"].get("usage")) and usage.get("model_use") == "reported" and envelope["outcome"]["cost"]["dollars_measured"] is None:
-        said.append("The agent reported its model calls, but not their cost.")
+        named = judge.named_dollars(envelope)
+        said.append(f"The agent named costs of {judge.money(named)}, but not the cost of every model call. The trial cost at least that much."
+                    if named else "The agent reported its model calls, but not their cost.")
     return said
 
 

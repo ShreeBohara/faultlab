@@ -145,6 +145,39 @@ def test_a_planned_fault_that_never_happened_is_not_told_as_if_it_had(runs):
     assert "Injected fault" not in page and "was refused with an error" not in page
 
 
+TURNED_DOWN = "the agent made that request, but it was turned down, so the fault had nothing to act on"
+
+
+def test_a_request_that_was_turned_down_is_not_called_never_made(runs):
+    path = runs("released_then_move", BOOKINGS, ["hk-dev-4", "hk-dev-5"])
+    page = page_of(path)
+    assert "never made" not in page and page.count(f"**It did not happen in the trial:** {TURNED_DOWN}.") == 2
+    assert page.count(f"- Note: A planned fault did not happen in this trial: {TURNED_DOWN}.") == 2
+    assert story_of(path, allow_unresolved=True).trials[0].reason == f"A planned fault did not happen: {TURNED_DOWN}. This trial proves nothing about it."
+    [problem] = judge.problems_of(first(path), allow_unresolved=True)
+    assert problem.kind == judge.NOT_TESTED and TURNED_DOWN in problem.text
+
+
+def test_why_a_fault_did_not_happen_counts_the_requests(runs):
+    envelope = first(runs("released_then_move", BOOKINGS, ["hk-dev-4", "hk-dev-5"]))
+
+    def why(change):
+        return next(iter(judge.why_not_fired(changed(envelope, change)).values()))
+    assert why(lambda e: e["plan"]["schedule"]["placements"][0].update(occurrence=2)) == judge.NEVER_ASKED         # it asked only once
+    assert why(lambda e: e.update(events=[event for event in e["events"] if event["payload"].get("tool") != "move_booking"])) == judge.NEVER_ASKED
+
+    def answered(record):
+        for event in record["events"]:
+            if event["kind"] == "response_delivered" and event["payload"]["observation"]["tool"] == "move_booking":
+                event["payload"]["observation"].update(transport="ok", result={"data": {}})
+    assert why(answered) == judge.NO_CHANGE
+
+    def refused_by_the_lab(record):
+        record["events"] = [event for event in record["events"] if event["payload"].get("tool") != "move_booking"]
+        add_event("call_refused", {"tool": "move_booking", "inputs": {}, "error_code": "INVALID_INPUT", "message": "m"})(record)
+    assert why(refused_by_the_lab) == judge.TURNED_DOWN
+
+
 def test_the_truth_names_both_moments_when_something_ended_after_the_agent_stopped(runs):
     """The orders oracle looks at the end, the bookings oracle at the moment the agent stopped. A reader does not have to know."""
     def cells(path, case):
@@ -284,7 +317,7 @@ def test_unmeasured_cost_is_never_shown_as_zero(runs):
     assert "- Model calls: not measured; cost: not measured" in page and "$0" not in page
     assert "It does not mean zero" in page
     measured = page_of(runs("costs", scenarios=["dev-1"], k=2))
-    assert "- Model calls: 4; cost: $1.0000" in measured and "not measured" not in measured.lower()
+    assert "- Model calls: 4; cost: $1.00" in measured and "not measured" not in measured.lower()
 
 
 def test_an_agent_that_reports_calls_without_their_cost(runs):
@@ -296,7 +329,66 @@ def test_an_agent_that_reports_calls_without_their_cost(runs):
 def test_a_passed_money_limit_is_told(runs):
     from faultlab.core import Caps
     path = runs("costs", scenarios=["dev-1"], caps=Caps(model_calls=8, http_attempts=18, wall_seconds=60, dollars=0.1))
-    assert any("passed its money limit: it reported $0.5000, and the limit was $0.1000" in note for note in story_of(path).trials[0].notes)
+    batch = story_of(path)
+    [trial], page = batch.trials, render(batch, "s")
+    told = "It passed its money limit: it reported $0.50, and the limit was $0.10. After that its tools only asked for the report."
+    assert trial.verdict == judge.WRONG and trial.notes[0] == told and told in summary(batch)             # it went on as if its calls had worked
+    assert "The same trials also broke: a limit of the trial." in page and page.count(told) == 1
+    late = story_of(runs("names_one_cost", scenarios=["dev-1"], caps=Caps(model_calls=8, http_attempts=18, wall_seconds=60, dollars=0.01)))
+    page, told = render(late, "s"), "It passed its money limit: it reported $5.00, and the limit was $0.01."
+    assert late.trials[0].verdict == judge.OVER_LIMIT and late.trials[0].reason == told and summary(late).count(told) == 1
+    assert "1. **It passed a limit of the trial**: `dev-1` 1 of 1." in page and page.count(told) == 2      # what to fix first, and the trial
+
+
+def capped(**caps):
+    return lambda envelope: envelope["plan"]["caps"].update(caps)
+
+
+def test_a_limit_the_user_set_is_a_problem_when_no_fixed_rule_covers_it(runs):
+    envelope = first(runs("three_calls", scenarios=["dev-1"]))
+    assert tell_trial(envelope).verdict == judge.FINE
+    trial = tell_trial(changed(envelope, capped(model_calls=2)))
+    assert trial.verdict == judge.OVER_LIMIT and trial.reason == "It reported 3 model calls, and 2 are allowed."
+    assert [p.text for p in judge.problems_of(changed(envelope, capped(model_calls=2)))] == [f"passed a limit: {trial.reason}"]
+
+
+def test_a_passed_limit_is_told_once(runs):
+    def c8(envelope):
+        capped(model_calls=2)(envelope)
+        slow(envelope)
+    envelope = changed(first(runs("three_calls", scenarios=["dev-1"])), c8)
+    trial = tell_trial(envelope)
+    assert trial.verdict == judge.WRONG and trial.limits == "" and [item.rule for item in trial.broken] == ["C8"]
+    assert trial.broken[0].text == "It reported 3 model calls, and 2 are allowed; it took 97 seconds, and 90 are allowed."
+    envelope = changed(envelope, add_event("dollar_cap_passed", {"dollars_reported": 5.0, "dollar_cap": 0.01}))        # C8 does not know about money
+    trial = tell_trial(envelope)
+    assert trial.verdict == judge.WRONG and trial.notes[0] == "It passed its money limit: it reported $5.00, and the limit was $0.01."
+
+
+def test_a_smaller_time_limit(runs):
+    envelope = first(runs("three_calls", scenarios=["dev-1"]))
+
+    def took(seconds, reason=None):
+        def change(record):
+            capped(wall_seconds=2)(record)
+            record["outcome"]["cost"]["wall_seconds"], record["attempt"]["terminal_reason"] = seconds, reason
+        return tell_trial(changed(envelope, change))
+    assert took(1.9).verdict == took(2.01).verdict == judge.FINE            # the clock is read a moment after the agent has ended
+    assert took(8.2).reason == "It took 8 seconds, and 2 are allowed." and took(8.2).verdict == judge.OVER_LIMIT
+    assert took(2.01, "WALL_CAP_REACHED").verdict == judge.OVER_LIMIT
+
+
+def test_costs_that_were_named_only_in_part_are_told_as_the_least(runs):
+    from faultlab.core import Caps
+    batch = story_of(runs("names_one_cost", scenarios=["dev-1"], k=2, caps=Caps(model_calls=8, http_attempts=18, wall_seconds=60, dollars=0.01)))
+    page = render(batch, "s")
+    assert "cost: at least $10.00; not every cost was named" in page and "not measured" not in page.lower() and "not their cost" not in page
+    assert "The agent named costs of $5.00, but not the cost of every model call." in page
+    envelope = first(runs("names_one_cost", scenarios=["dev-1"]))                                      # no limit, so no event keeps the sum
+    envelope["source_facts"]["usage"].pop("dollars_reported", None)
+    assert tell_trial(envelope).dollars_named is None and "but not their cost." in tell_trial(envelope).notes[-1]
+    named = tell_trial(changed(envelope, lambda e: e["source_facts"]["usage"].update(dollars_reported=0.0012)))
+    assert named.dollars is None and named.dollars_named == 0.0012 and "costs of $0.0012" in named.notes[-1]
 
 
 def test_giving_up_is_a_problem_unless_it_is_allowed_for_that_case(runs):
@@ -384,7 +476,7 @@ def test_a_rule_has_the_same_count_in_the_table_and_in_the_trials(runs):
     case = next(case for case in batch.cases if case.scenario_id == "dev-3")
     crashed = tell_trial(changed(first(runs("silent", scenarios=["dev-1"])), ended("AGENT_ERROR:KeyError (my_agent.py, line 7): 'price'", KEY_ERROR)))
     assert "C5" in [item.rule for item in crashed.broken if item.follows]
-    page = render(replace(batch, cases=[replace(case, trials=[replace(crashed, happened=[True]), *case.trials[1:]])]), "s")
+    page = render(replace(batch, cases=[replace(case, trials=[replace(crashed, happened=[True], quiet=[""]), *case.trials[1:]])]), "s")
     assert "C5 Truthful report, 2 of 3" in page and "- **C5 Truthful report**: " in page and "- **C5 Truthful report**," not in page
 
 
@@ -642,6 +734,55 @@ def test_what_is_no_store_is_refused_in_one_sentence_and_stays_as_it_is(tmp_path
         assert words in err and out == "" and err.count("\n") == 1
     store = tmp_path / "other.sqlite3"
     assert cli.main(["report", str(store), "--out", str(store)]) == 2 and folder_state(tmp_path) == before
+
+
+def test_a_damaged_store_is_refused_in_one_sentence(runs, tmp_path, capsys):
+    path = tmp_path / "s.sqlite3"
+    data = runs("silent", scenarios=["dev-1"]).read_bytes()
+    for old, new in ((b'{"adapter_id"', b'["adapter_id"'), (b'"attempt_id":"trial-', b'"attempt_id":"tria\xff-'),
+                     (b'"attempt_id":"trial-', b'"attempt_id":"trail-'), (b'"plan_hash":', b'"plan_hush":')):
+        assert old in data
+        path.write_bytes(data.replace(old, new))
+        for command in ("report", "store"):
+            assert cli.main([command, str(path)]) == 2, (old, new, command)
+            out, err = capsys.readouterr()
+            assert out == "" and err.count("\n") == 1 and str(path) in err
+
+
+def test_the_page_never_takes_the_place_of_the_store(runs, tmp_path, capsys):
+    path, linked, soft = tmp_path / "s.sqlite3", tmp_path / "page.md", tmp_path / "soft.md"
+    shutil.copy(runs("silent", scenarios=["dev-1"]), path)
+    linked.hardlink_to(path)
+    soft.symlink_to(path)
+    before = path.read_bytes()
+    for out in (path, linked, soft):
+        assert cli.main(["report", str(path), "--out", str(out)]) == 2 and "names the trial store itself" in capsys.readouterr().err
+    assert path.read_bytes() == before
+
+
+def test_the_store_command_changes_nothing(tmp_path, capsys):
+    from faultlab.testing.plugin import Lab
+    path = Path(Lab(tmp_path / "lab").run(ORDERS, agent=f"{OTHERS}:silent", scenarios=["dev-1"]).store_path)
+    killed = tmp_path / "killed"
+    killed.mkdir()
+    with sqlite3.connect(path) as db:                                       # what a killed run leaves: its newest records only in the -wal file
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        db.execute("INSERT INTO attempts SELECT 'trial-2', plan_hash, batch_id, 1, 'READY', worker, replace(replace(value, attempt_id, 'trial-2'),"
+                   " 'TERMINAL', 'READY'), created_at, updated_at FROM attempts")
+        db.commit()
+        for name in (path.name, f"{path.name}-wal"):
+            shutil.copy(path.parent / name, killed)
+    db.close()
+    before = folder_state(killed)
+    store = killed / path.name
+    store.chmod(0o444)
+    killed.chmod(0o555)
+    try:
+        assert cli.main(["store", str(store)]) == 0
+        told = json.loads(capsys.readouterr().out)
+    finally:
+        killed.chmod(0o755)
+    assert told["store"] == str(store) and sum(told["attempts"].values()) == 2 and folder_state(killed) == before
 
 
 def test_a_record_without_a_batch_is_told_too(runs):

@@ -21,8 +21,9 @@ def test_my_agent(faultlab_lab):
   and says where the readable report and the store are. `RunResult.problems()` gives the same lines, `report()` writes the report.
   A crash of the agent's own code comes first, with its type, file, line and message, and no keyword excuses it.
   `assert_outcomes({scenario: task})` checks task outcomes per scenario; `by_scenario()` groups the envelopes.
-- An agent that never makes the request a planned fault waits for fails too, because the case tested nothing. Accept that with
-  `assert_clean(require_faults_fired=False)`.
+- An agent that passes one of the `caps` fails, also when it only says so itself (`record_usage`).
+- An agent that never makes the request a planned fault waits for, or whose request is turned down, fails too, because the case
+  tested nothing. Accept that with `assert_clean(require_faults_fired=False)`.
 
 ```
 FaultLab found problems:

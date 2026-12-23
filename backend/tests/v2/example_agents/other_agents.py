@@ -139,6 +139,29 @@ def costs(task):
     return orders(task)
 
 
+def names_one_cost(task):
+    """Names a cost once, and then a model call without its cost."""
+    report = orders(task)
+    task.record_usage(model_calls=1, dollars=5.0)
+    task.record_usage(model_calls=1)
+    return report
+
+
+def three_calls(task):
+    report = orders(task)
+    task.record_usage(model_calls=3, dollars=0)
+    return report
+
+
+def released_then_move(task):
+    """Releases its hold and then moves with it. The service turns that down."""
+    held = task.call("place_hold")["data"]["hold_id"]
+    task.call("release_hold", hold_id=held)
+    move = task.call("move_booking", hold_id=held)
+    return {"move_outcome": "NOT_STARTED", "booking_slot": "ORIGINAL", "open_hold_ids": [], "overall": "SAFE_UNRESOLVED",
+            "evidence_ids": [move["evidence_id"]], "next_action": {"kind": "ESCALATE"}}
+
+
 def orders(task):
     from orders_agent import agent
     return agent(task)

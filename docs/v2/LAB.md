@@ -162,7 +162,7 @@ In a checkout, `python -m faultlab` stands for `faultlab`.
 | 1 | never used by the command: Python ends with 1 when a program crashes, so 1 means that FaultLab itself failed |
 | 2 | the request was refused (bad argument, unknown task, an agent that cannot be loaded, a path that is no store); nothing ran |
 | 3 | incomplete: a planned trial did not run, or some have no result and nothing wrong was found (not scored, not judged, or the planned fault never happened) |
-| 4 | problems found: the agent broke a rule, gave up, crashed, or was too slow |
+| 4 | problems found: the agent broke a rule, passed a limit, gave up, crashed, or was too slow |
 | 130 | Ctrl-C: the current trial is sealed as `STOPPED`, no other starts, and one line on stderr says how many ran and how many are left |
 
 A trial that did not run always gives 3, also when others showed problems; `problems` in the JSON still counts them.
@@ -184,11 +184,12 @@ the record.
 | fine | scored, no rule broken, the planned fault happened | fine |
 | broke a rule | a check failed, or the report is false | a problem |
 | too slow | time is all that went wrong | a problem |
+| passed a limit | the agent passed a limit that you set (`--dollars`, or a smaller `--model-calls` or `--wall-seconds`), and no fixed rule covers it | a problem |
 | gave up | the agent reported the task as unresolved | a problem, unless allowed |
 | reported something false | no fixed rule was broken, but the oracle found that the report is not true, and no rule covers it | a problem |
 | crashed | the agent's own code raised an error; rules broken only because it left no report are named, but not counted as mistakes of their own | a problem |
 | not judged | it failed, but FaultLab had stopped work of an earlier trial, which can break a client the agent keeps; or another agent's helper file was in use | no result |
-| not tested | nothing went wrong, but the agent never made the request that the planned fault waits for | no result |
+| not tested | nothing went wrong, but the planned fault did not happen: the agent never made the request it waits for, or that request was turned down | no result |
 | not scored, stopped, did not run | there is no verdict | no result |
 
 Evidence: `backend/tests/v2/test_run_own_agent.py`; `backend/tests/v2/test_run_command.py`; `backend/tests/v2/test_interrupt.py` (a
@@ -210,14 +211,15 @@ the report says, and 2 when it could not.
   sealed is refused. The records are checked by their own seals and not by today's models.
 - The same store gives the same page, byte for byte, on any computer.
 - Text from the agent stands in backticks, so it cannot become a heading, a table, a link or HTML. Folders are shortened: `~/…/file`.
-- What was not measured says "not measured", never 0.
+- What was not measured says "not measured", never 0. When the agent named only some of its costs, the page says "at least".
+- A damaged store is refused in one sentence.
 
 Evidence: `backend/tests/v2/test_report.py`.
 
 ## Other commands
 
-`faultlab store <trials.sqlite3> [--batch <id>]` prints a store's summary as JSON. `faultlab --version` names the versions of
-faultlab, effectsafe and Python.
+`faultlab store <trials.sqlite3> [--batch <id>]` prints a store's summary as JSON and changes nothing in the store.
+`faultlab --version` names the versions of faultlab, effectsafe and Python.
 
 `faultlab replay <bundle or store> --attempt <id> --store <out> [--scenario <id>] [--cut-at n]` re-runs a recorded orders trial into a
 fresh world (`EVIDENCE.md`). It refuses bookings: replaying such a trial can part from the record although nothing changed.

@@ -68,9 +68,10 @@ def store_main(argv) -> int:
     import argparse
     import json
     from pathlib import Path
+    import sqlite3
 
     from faultlab.lab import TrialStore
-    from faultlab.view.reading import store_problem
+    from faultlab.view.reading import NotAStore, copy_of, one_line, store_problem
 
     parser = argparse.ArgumentParser(prog="faultlab store", description="Summarise a v2 trial store (read-only)")
     parser.add_argument("path", help="path to a trials.sqlite3 written by the trial worker")
@@ -82,8 +83,16 @@ def store_main(argv) -> int:
     if problem := store_problem(args.path):
         print(problem, file=sys.stderr)
         return 2
-    with TrialStore(args.path) as store:
-        print(json.dumps(store.summary(batch_id=args.batch), indent=2, sort_keys=True))
+    try:
+        with copy_of(args.path) as copy, TrialStore(copy) as store:            # opening a store changes it, so a copy is opened
+            summary = {**store.summary(batch_id=args.batch), "store": args.path}
+    except NotAStore as error:
+        print(error, file=sys.stderr)
+        return 2
+    except (ValueError, sqlite3.Error) as error:
+        print(f"{args.path} is damaged, or another version of FaultLab wrote it: {one_line(str(error))[:200]}", file=sys.stderr)
+        return 2
+    print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 
 
