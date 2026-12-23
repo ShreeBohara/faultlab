@@ -122,7 +122,7 @@ def _joined(parts: list[list[str]]) -> str:
 
 
 def _start(folder: Path) -> str:
-    return r"(?:file:(?://localhost)?)?" + ("" if folder.drive else rf"(?<![\\/]){_SLASH}+(?:['\"], ?['\"])?{_BREAK}")
+    return r"(?:file:(?://localhost)?)?" + ("" if folder.drive else rf"(?<![\\/])(?<!%2F)(?<!%5C){_SLASH}+(?:['\"], ?['\"])?{_BREAK}")
 
 
 def _whole(folder: Path, name: str) -> str:

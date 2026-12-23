@@ -178,7 +178,7 @@ def test_a_name_with_spaces_and_accents(monkeypatch):
         assert keep.text(text) == "~/x", text
 
 
-@pytest.mark.parametrize("part", ["/Homes/joan ", "/Homes/", "/", "'", "\n", "\\n", "...", "/', '", "/Homes\n"])
+@pytest.mark.parametrize("part", ["/Homes/joan ", "/Homes/", "/", "'", "\n", "\\n", "...", "/', '", "/Homes\n", "%2F", "%2F/", "/%5C", "%2FHomes%2F"])
 def test_an_odd_text_as_long_as_a_report_may_be_does_not_take_long(shorter, part):
     text, start = (part * 1_000_000)[:1_000_000], time.process_time()
     shorter(text)

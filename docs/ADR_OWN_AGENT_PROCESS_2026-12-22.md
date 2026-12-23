@@ -1,6 +1,6 @@
 # ADR: should every own agent run in a process of its own?
 
-Date: 2026-12-22. Status: proposed, waiting for a decision. No code has changed.
+Date: 2026-12-22. Status: accepted on 2026-12-22, to be built before 0.1. The text below describes the state before that work.
 
 Today an own agent runs inside the lab's program, in one lasting thread with one event loop. Many cases from the reviews of
 package 2 come from this sharing. The alternatives are one process for all trials of an agent, or a new process for each trial.
