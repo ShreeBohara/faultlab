@@ -235,8 +235,13 @@ class TrialStore:
     # -- accounting -----------------------------------------------------------------------------
 
     def spent(self, *, batch_id: str | None = None) -> dict:
-        """Measured cost of the sealed envelopes plus the reserved bound of every open attempt."""
-        measured = {"dollars": 0.0, "model_calls": 0, "http_attempts": 0, "input_tokens": 0, "output_tokens": 0, "envelopes": 0}
+        """What the sealed envelopes count for, plus the reserved bound of every open attempt.
+
+        ``measured.dollars`` is not only measured money. A trial whose dollars were not measured counts at its limit, or at the sum
+        of the costs its agent named when that is more; ``envelopes_without_measured_dollars`` says how many trials that are.
+        """
+        measured = {"dollars": 0.0, "model_calls": 0, "http_attempts": 0, "input_tokens": 0, "output_tokens": 0, "envelopes": 0,
+                    "envelopes_without_measured_dollars": 0}
         reserved = {"dollars": 0.0, "model_calls": 0, "open_attempts": 0, "unbounded": 0}
         for envelope in self.envelopes(batch_id=batch_id):
             cost = envelope.outcome.cost
@@ -245,8 +250,11 @@ class TrialStore:
             measured["http_attempts"] += cost.http_attempts
             measured["input_tokens"] += cost.input_tokens
             measured["output_tokens"] += cost.output_tokens
-            # An envelope whose dollars were not measured counts at its reserved bound, never at zero.
-            measured["dollars"] += cost.dollars_measured if cost.dollars_measured is not None else (cost.dollars_reserved or 0.0)
+            if cost.dollars_measured is not None:
+                measured["dollars"] += cost.dollars_measured
+            else:
+                measured["envelopes_without_measured_dollars"] += 1
+                measured["dollars"] += max(cost.dollars_reserved or 0.0, _named_dollars(envelope))
         for attempt in self.attempts(batch_id=batch_id):
             if attempt.lifecycle in ("RUNNING", "SETTLING"):
                 caps = self.plan(attempt.plan_hash).caps
@@ -269,6 +277,13 @@ class TrialStore:
             tasks[str(envelope.outcome.task)] = tasks.get(str(envelope.outcome.task), 0) + 1
         return {"store": self.path, "batch_id": batch_id, "plans": len(self.plans()), "attempts": lifecycles,
                 "executions": executions, "tasks": tasks, "spent": self.spent(batch_id=batch_id)}
+
+
+def _named_dollars(envelope) -> float:
+    """The sum of the costs the agent named; 0 when the record does not say, as in every older one."""
+    usage = envelope.source_facts.get("usage")
+    named = usage.get("dollars_reported") if isinstance(usage, dict) else None
+    return float(named) if isinstance(named, (int, float)) and not isinstance(named, bool) else 0.0
 
 
 __all__ = ["LIFECYCLES", "RECOVERY_REASON", "StoreConflict", "TrialStore"]

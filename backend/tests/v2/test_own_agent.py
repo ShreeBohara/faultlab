@@ -420,12 +420,12 @@ def cost_of(lab, use, **caps):
 
 def test_a_cost_nobody_reported_is_not_measured(lab):
     _, cost, usage = cost_of(lab, lambda task: None)
-    assert cost.dollars_measured is None and usage["model_use"] == "not_reported"
+    assert cost.dollars_measured is None and usage["model_use"] == "not_reported" and "dollars_reported" not in usage
 
 
 def test_an_agent_without_a_model_may_say_zero(lab):
     _, cost, usage = cost_of(lab, lambda task: task.record_usage(dollars=0))
-    assert cost.dollars_measured == 0.0 and usage["model_use"] == "reported"
+    assert cost.dollars_measured == 0.0 and usage["model_use"] == "reported" and usage["dollars_reported"] == 0.0
 
 
 def test_reported_use_adds_up(lab):
@@ -441,8 +441,8 @@ def test_one_report_without_dollars_leaves_the_cost_unmeasured(lab):
         task.record_usage(model_calls=1, dollars=0.25)
         task.record_usage(model_calls=1)
         task.record_usage(model_calls=1, dollars=0.25)
-    _, cost, _ = cost_of(lab, use, dollars=1.0)
-    assert cost.dollars_measured is None and cost.model_calls == 3
+    _, cost, usage = cost_of(lab, use, dollars=1.0)
+    assert cost.dollars_measured is None and cost.model_calls == 3 and usage["dollars_reported"] == 0.5
 
 
 def test_a_cost_over_the_plans_cap_is_recorded_and_the_report_still_counts(lab):
@@ -463,6 +463,21 @@ def test_after_the_money_limit_the_tools_ask_for_the_report(lab):
     assert replies[2]["error_code"] == "MONEY_LIMIT" and "hand over your report now" in replies[2]["message"].lower()
     assert len(events(envelope, "call_refused")) == 2 and events(envelope, "dollar_cap_passed") == [{"dollars_reported": 1.25, "dollar_cap": 1.0}]
     assert envelope.report.status == "DELIVERED" and envelope.attempt.terminal_reason is None and len(envelope.source_facts["calls"]) == 2
+
+
+@pytest.mark.parametrize("times, dollars, limit", [(3, 0.1, 0.3), (7, 0.07, 0.49)])
+def test_costs_that_add_up_to_the_limit_are_within_it(lab, times, dollars, limit):
+    """As decimal numbers they are equal; as the computer adds them up, the sum is a trace more."""
+    assert sum([dollars] * times) > limit
+    for more in (0, 0.01):
+        replies = []
+
+        def use(task):
+            for cost in [dollars] * times + [more]:
+                task.record_usage(model_calls=1, dollars=cost)
+            replies.append(by_name(task)["get_order"]()["ok"])
+        envelope, _, _ = cost_of(lab, use, dollars=limit)
+        assert replies == [not more] and len(events(envelope, "dollar_cap_passed")) == bool(more)
 
 
 def test_the_money_limit_holds_although_one_cost_was_not_known(lab):
@@ -627,7 +642,7 @@ def test_the_agents_own_exception_is_named_as_its_own(lab, error, kind):
         assert failure["error_type"] == "RuntimeError" and "StopIteration" in failure["message"]
     else:
         assert failure["error_type"] == type(error).__name__ and failure["where"].startswith("test_own_agent.py, line ")
-    assert envelope.attempt.terminal_reason == "ADAPTER_ERROR:AgentError" and envelope.outcome.execution != "STOPPED"
+    assert envelope.attempt.terminal_reason.startswith(f"AGENT_ERROR:{failure['error_type']}") and envelope.outcome.execution != "STOPPED"
 
 
 def test_a_group_of_errors_is_named_by_its_first_real_error(lab):

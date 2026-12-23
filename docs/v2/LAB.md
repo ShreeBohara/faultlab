@@ -13,8 +13,11 @@ re-validated (`validate_structure`) on every read. An attempt's lifecycle only m
 (CREATED, READY, RUNNING, SETTLING, TERMINAL) and its plan never changes. `claim` hands the first
 READY attempt to one worker in one transaction; `recover` closes every RUNNING or SETTLING
 attempt as TERMINAL with the reason and no envelope, so a dead worker's trials are visible as
-interrupted and never invented. `spent` adds the measured cost of sealed envelopes (an envelope
-without a measured cost counts at its reserved bound) to the bound of every open attempt.
+interrupted and never invented. `spent` adds what the sealed envelopes count for to the bound of
+every open attempt. `measured.dollars` can hold more than measured money: a trial whose cost was not
+measured counts at its limit, or at the sum of the costs its agent named when that is more
+(`source_facts["usage"]["dollars_reported"]`, there when the agent reported its use; older records do
+not have it). `measured.envelopes_without_measured_dollars` says how many trials that are.
 `export_bundle` writes a batch as an envelope bundle (1.8).
 
 ## The scheduler (`faultlab/lab/scheduler.py`)
@@ -94,6 +97,12 @@ a lost reply, as the legacy broker did; a write the provider cannot recognise is
 its effect is unknown (`UnsafeResend` propagates to the adapter). `wait(ticks)` advances the world's
 clock. `model_call()` charges a model call before it is made. `submit(report)` records the report
 exactly once, verbatim.
+
+An adapter that prepares something first, such as a process, calls `agent_starts()` when the agent has
+its task and `agent_ends()` when its report has arrived. The wall limit begins anew at each, the cost
+holds only the seconds between them, and the event `agent_timed` shows the others. After `agent_ends()`
+tool calls, waits and model calls are refused (`AgentHasEnded`; uncaught, the trial is `INFRA_ERROR`);
+the report and costs can still be handed in.
 
 ## The transport (`faultlab/lab/transport.py`)
 

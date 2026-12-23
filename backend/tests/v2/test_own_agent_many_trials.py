@@ -732,4 +732,4 @@ def test_a_tool_kept_from_an_earlier_trial_ends_the_trial_at_once_with_the_reaso
     [failure] = events(second, "agent_failed")
     assert "belongs to an earlier trial" in failure["message"] and "you are given now" in failure["message"]
     assert failure["where"].startswith("test_own_agent_many_trials.py, line ")
-    assert second.attempt.terminal_reason == "ADAPTER_ERROR:AgentError" and second.source_facts["calls"] == []
+    assert second.attempt.terminal_reason.startswith("AGENT_ERROR:TrialOver (") and second.source_facts["calls"] == []
