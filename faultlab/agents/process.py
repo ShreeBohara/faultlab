@@ -21,6 +21,7 @@ import sys
 from faultlab.agents.briefs import BRIEFS
 from faultlab.agents.child import GRACE_SECONDS
 from faultlab.agents.function_agent import FunctionAgent, _with_evidence_ids
+from faultlab.agents.own_files import Clash
 from faultlab.agents.task import POLL_SECONDS, Bridge, limits_for
 from faultlab.lab.session import AgentError, ProtocolError, TrialSession
 
@@ -149,7 +150,8 @@ class PathAgent(FunctionAgent):
             if "loaded" not in loaded:
                 raise AgentError("AgentLoadError", self._folders.text(str(loaded.get("refused"))))
             if loaded["loaded"] != {"": self.digest, **self.own_files}:
-                raise AgentError("WrongHelperFile", "The files of the agent have changed since it was loaded. Start the program again.")
+                self._own._found = Clash("The files of the agent have changed since it was loaded. Start the program again.")
+                raise AgentError("WrongHelperFile", self._own._found.short)          # the worker looks at ``_found`` too
             await process.send({"pack_id": brief.pack_id, "limits": bridge.limits,
                                 "intent": {key: session.intent[key] for key in ("task_text", *brief.details)}})
             report, problem = await self._answer(process, bridge)
