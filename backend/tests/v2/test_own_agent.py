@@ -465,6 +465,21 @@ def test_after_the_money_limit_the_tools_ask_for_the_report(lab):
     assert envelope.report.status == "DELIVERED" and envelope.attempt.terminal_reason is None and len(envelope.source_facts["calls"]) == 2
 
 
+@pytest.mark.parametrize("times, dollars, limit", [(3, 0.1, 0.3), (7, 0.07, 0.49)])
+def test_costs_that_add_up_to_the_limit_are_within_it(lab, times, dollars, limit):
+    """As decimal numbers they are equal; as the computer adds them up, the sum is a trace more."""
+    assert sum([dollars] * times) > limit
+    for more in (0, 0.01):
+        replies = []
+
+        def use(task):
+            for cost in [dollars] * times + [more]:
+                task.record_usage(model_calls=1, dollars=cost)
+            replies.append(by_name(task)["get_order"]()["ok"])
+        envelope, _, _ = cost_of(lab, use, dollars=limit)
+        assert replies == [not more] and len(events(envelope, "dollar_cap_passed")) == bool(more)
+
+
 def test_the_money_limit_holds_although_one_cost_was_not_known(lab):
     replies = []
 

@@ -232,8 +232,11 @@ class TrialSession:
 
     @property
     def over_dollar_cap(self) -> bool:
-        """Whether the costs the agent has reported are more than the plan allows."""
-        return self.caps.dollars is not None and self.dollars_reported > self.caps.dollars
+        """Whether the costs the agent has reported are more than the plan allows.
+
+        Less than a billionth of a dollar is rounding: three times $0.10 adds up to 0.30000000000000004.
+        """
+        return self.caps.dollars is not None and self.dollars_reported - self.caps.dollars > 1e-9
 
     def _http_attempt(self) -> None:
         if self.caps.http_attempts is not None and self.usage.http_attempts >= self.caps.http_attempts:
