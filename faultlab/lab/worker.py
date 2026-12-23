@@ -97,6 +97,10 @@ class _AgentExit(Exception):
     """The adapter raised ``SystemExit``: that ends its trial, not the program."""
 
 
+class _AdapterTimeout(Exception):
+    """The adapter raised a ``TimeoutError`` of its own: that is not the wall limit."""
+
+
 _NOT_IN_THE_CODE = sys.stdlib_module_names - {"__main__"} | {name.replace("-", "_") for name in PACKAGES}       # base classes from there
 
 
@@ -326,10 +330,12 @@ class TrialWorker:
                                                                             "adapter_id": adapter.adapter_id}}]
         execution, reason = "COMPLETED", None
         wall = plan.caps.wall_seconds if plan.caps.wall_seconds is not None else DEFAULT_WALL_SECONDS
-        started = asyncio.get_running_loop().time()
+        clock = asyncio.get_running_loop().time
+        started = clock()
         try:
             if not stop_requested():                    # asked while the trial was being claimed: the agent never acts
-                async with asyncio.timeout(wall):
+                async with asyncio.timeout(wall) as limit:
+                    session.timed_by(limit, wall, clock)
                     # In a task of its own: a stop still reaches it, but an agent that cancels "the current task" means itself.
                     returned = await asyncio.create_task(_act(adapter, session))
                 if returned is not None and not session.report_submitted:
@@ -337,7 +343,12 @@ class TrialWorker:
         except asyncio.CancelledError as error:         # a stop (below), or the adapter's own inner task was cancelled
             execution, reason = "INFRA_ERROR", f"ADAPTER_ERROR:{type(error).__name__}"
         except TimeoutError:
-            reason = "WALL_CAP_REACHED"
+            if session.on_the_agents_time:
+                reason = "WALL_CAP_REACHED"
+            else:                                       # the adapter's own work before or after the agent took too long
+                execution, reason = "INFRA_ERROR", "ADAPTER_ERROR:TimeoutError"
+        except _AdapterTimeout:
+            execution, reason = "INFRA_ERROR", "ADAPTER_ERROR:TimeoutError"
         except CapExhausted as error:
             reason = f"CAP_REACHED:{error.cap}"
         except UnsafeResend as error:
@@ -362,7 +373,13 @@ class TrialWorker:
             execution, reason = "INFRA_ERROR", f"ADAPTER_ERROR:{type(error).__name__}"
         if stop_requested():                            # whatever the adapter made of it, this trial was interrupted
             execution, reason = "STOPPED", "TASK_CANCELLED"
-        wall_seconds = asyncio.get_running_loop().time() - started
+        ended = clock()
+        agent_from, agent_to = (at if at is not None else other for at, other in ((session.agent_started, started), (session.agent_ended, ended)))
+        wall_seconds = agent_to - agent_from
+        if session.agent_started is not None or session.agent_ended is not None:
+            orchestrator.append({"kind": "agent_timed", "payload": {
+                "seconds_before_the_agent": round(agent_from - started, 3), "seconds_of_the_agent": round(wall_seconds, 3),
+                "seconds_after_the_agent": round(ended - agent_to, 3), "note": "Only the agent's own seconds count in the cost and for its limit."}})
         if session.report_submitted and (problem := _cannot_be_held(session.report)) is not None:
             error = AgentError("ReportNotRecorded", f"The report is missing because the record cannot hold it: {problem}")
             session.report, session.report_submitted = None, False
@@ -542,6 +559,8 @@ async def _act(adapter, session):
         return await adapter.act(session)
     except SystemExit:                                 # asyncio would end the whole program with it, trial unsealed
         raise _AgentExit from None
+    except TimeoutError:
+        raise _AdapterTimeout from None
 
 
 def _another_agents_file(adapter) -> AgentError | None:

@@ -3,6 +3,7 @@ import asyncio
 import os
 from pathlib import Path
 import sys
+import time
 
 import pytest
 
@@ -276,3 +277,117 @@ def test_the_digest_of_the_code_is_the_same_for_other_cases_and_settings(store):
     [second] = asyncio.run(run_batch(store, batch.batch_id, TrialWorker(store=store, referee=LegacyOrdersReferee()), load_adapter("reference-orders")))
     assert ran(first)["code"] == ran(second)["code"]
     assert first.outcome.identity.configuration_digest != second.outcome.identity.configuration_digest
+
+
+# -- the agent's time begins when the agent begins --------------------------------------------------------------------------
+
+def timed(envelope):
+    [found] = [item["payload"] for item in envelope.source_facts["orchestrator"] if item["kind"] == "agent_timed"]
+    assert [event.payload for event in envelope.events if event.kind == "agent_timed"] == [found]
+    return found
+
+
+def test_what_comes_before_and_after_the_agent_is_not_its_time(store):
+    """Each of the three phases fits the limit, all together do not."""
+    async def prepares(act, session):
+        await asyncio.sleep(0.7)
+        session.agent_starts()
+        await asyncio.sleep(0.7)
+        report = await act(session)
+        session.agent_ends()
+        await asyncio.sleep(0.7)
+        session.agent_starts(), session.agent_ends()                          # only the first call of each counts
+        return report
+    [envelope] = trials(store, Scripted(prepares), wall_seconds=2)
+    assert envelope.outcome.task == "COMPLETED" and envelope.attempt.terminal_reason is None
+    seconds = timed(envelope)
+    assert seconds["seconds_before_the_agent"] >= 0.65 and seconds["seconds_after_the_agent"] >= 0.65
+    assert 0.65 <= envelope.outcome.cost.wall_seconds < 2 and seconds["seconds_of_the_agent"] == round(envelope.outcome.cost.wall_seconds, 3)
+
+
+def test_an_adapter_that_says_nothing_is_timed_from_the_beginning(store):
+    async def slow(act, session):
+        await asyncio.sleep(0.3)
+        return await act(session)
+    [envelope] = trials(store, Scripted(slow))
+    assert envelope.outcome.cost.wall_seconds >= 0.3
+    assert not any(event.kind == "agent_timed" for event in envelope.events)
+
+
+def test_the_agents_own_limit_is_still_its_limit(store):
+    async def too_slow(act, session):
+        await asyncio.sleep(0.2)
+        session.agent_starts()
+        await asyncio.sleep(60)
+    [envelope] = trials(store, Scripted(too_slow), wall_seconds=0.4)
+    assert (envelope.outcome.execution, envelope.attempt.terminal_reason) == ("COMPLETED", "WALL_CAP_REACHED")
+    assert 0.35 <= envelope.outcome.cost.wall_seconds < 30 and timed(envelope)["seconds_before_the_agent"] >= 0.15
+
+
+@pytest.mark.parametrize("error", [RuntimeError, TimeoutError])
+@pytest.mark.parametrize("cut_off", [True, False], ids=["never ends", "fails"])
+def test_a_start_that_never_ends_or_fails_is_no_result_of_the_agent(store, error, cut_off):
+    async def starts(act, session):
+        try:
+            await asyncio.sleep(60 if cut_off else 0)
+        except asyncio.CancelledError:
+            pass
+        raise error("the process did not start")
+    first, second = trials(store, Scripted(starts), count=2, wall_seconds=2)
+    assert (first.outcome.execution, first.outcome.task) == ("INFRA_ERROR", None)
+    assert first.attempt.terminal_reason == f"ADAPTER_ERROR:{error.__name__}" and ran(first)["scored_by"]["referee"] is None
+    assert second.outcome.task == "COMPLETED"
+
+
+def test_work_after_the_agent_that_never_ends_is_not_the_agents_limit(store):
+    async def hangs(act, session):
+        session.agent_starts()
+        session.submit(await act(session))
+        session.agent_ends()
+        await asyncio.sleep(60)
+    [envelope] = trials(store, Scripted(hangs), wall_seconds=2)
+    assert (envelope.outcome.execution, envelope.attempt.terminal_reason) == ("INFRA_ERROR", "ADAPTER_ERROR:TimeoutError")
+
+
+@pytest.mark.parametrize("which", ["agent_starts", "agent_ends"])
+@pytest.mark.parametrize("told", [False, True], ids=["nobody was told yet", "being cut off"])
+def test_a_call_just_as_the_limit_runs_out_gives_no_new_time(store, which, told):
+    """Too late to start: the agent had no time, so nothing is its fault. Too late to end: its time was over."""
+    async def late(act, session):
+        if told:
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                getattr(session, which)()
+                raise
+        time.sleep(0.3)                                                      # the limit passes while the loop is blocked
+        getattr(session, which)()
+        await asyncio.sleep(60)
+    [envelope] = trials(store, Scripted(late), wall_seconds=0.2)
+    expected = ("INFRA_ERROR", "ADAPTER_ERROR:TimeoutError") if which == "agent_starts" else ("COMPLETED", "WALL_CAP_REACHED")
+    assert (envelope.outcome.execution, envelope.attempt.terminal_reason) == expected and envelope.outcome.cost.wall_seconds < 30
+
+
+def test_a_stop_during_the_start_is_a_stop(store):
+    async def starting(act, session):
+        batch.cancel()
+        await asyncio.sleep(60)
+
+    async def main():
+        nonlocal batch
+        plan = load_pack(ORDERS).plan("dev-1", agent=adapter.manifest(), environment=EnvSpec(kind="simulator"), protocol_version="t")
+        batch = asyncio.create_task(run_batch(store, schedule(store, [plan], name="t").batch_id, TrialWorker(store=store), adapter))
+        with pytest.raises(asyncio.CancelledError, match="sealed as STOPPED"):
+            await batch
+    batch, adapter = None, Scripted(starting)
+    asyncio.run(main())
+    [envelope] = store.envelopes()
+    assert (envelope.outcome.execution, envelope.attempt.terminal_reason) == ("STOPPED", "TASK_CANCELLED")
+
+
+def test_a_crash_during_the_start_is_the_agents_own(store):
+    async def crashes(act, session):
+        raise AgentError("ImportError", "no module named x", where="agent.py, line 1")
+    [envelope] = trials(store, Scripted(crashes))
+    assert envelope.outcome.execution == "COMPLETED"
+    assert envelope.attempt.terminal_reason == "AGENT_ERROR:ImportError (agent.py, line 1): no module named x"
