@@ -1,4 +1,4 @@
-"""The adapter that runs a plain Python function, ``def agent(task)`` or ``async def agent(task)``, as an agent."""
+"""What every own agent has, and the adapter that runs a function, ``def agent(task)`` or ``async def agent(task)``, in this program."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import weakref
 from faultlab.adapters.base import AdapterSpec, BaseAdapter
 from faultlab.agents.briefs import BRIEFS
 from faultlab.agents.folders import Folders
-from faultlab.agents.own_files import Clash, OwnFiles
+from faultlab.agents.own_files import Clash, FilesPythonFinds, packages
 from faultlab.agents.runner import ASKED_TO_STOP, Job, Runner, Runners
 from faultlab.agents.task import MAX_REFUSED_CALLS, STALE_TOOL, TRIAL, Bridge, Task, TrialOver, agent_error, limits_for
 from faultlab.core import content_hash, tree_digest
@@ -25,7 +25,7 @@ SWEEP_SECONDS, ASK_AGAIN_SECONDS = 0.1, 5.0         # after a trial that did not
 _LABEL = re.compile(r"obs-([1-9][0-9]{0,3})\Z")
 
 
-class FunctionAgent(BaseAdapter):
+class OwnAgent(BaseAdapter):
     """Build one with ``faultlab.agents.load_agent``.
 
     Its identity covers the agent's own file (the version and the digest), the helper files that its code imports, the
@@ -34,16 +34,18 @@ class FunctionAgent(BaseAdapter):
     while the agent runs, or the model behind an API. Name what matters of these in ``settings``.
 
     What the agent says goes into the record without the folders of the user's computer (see ``folders``).
+
+    For the record there are ``own_files``, each helper file that the agent's code imports and its sha256; ``packages``, the
+    version of each installed package it imports, or None; and ``wrong_file``, a sentence when a trial did not run the agent's
+    own files, which nobody may score.
     """
 
-    def __init__(self, function: Callable, *, file_name: str, function_name: str, file_sha256: str, own: OwnFiles | None = None,
-                 settings: dict | None = None, model: str | None = None, folder: Path | None = None):
-        self._folders = Folders(folder)
-        self.function, self._digest, self._runners = function, file_sha256, Runners()
-        self._open: set[Bridge] = set()                # the trials of this agent that are running now
-        self._own = own
-        self.own_files = own.digests if own else {}    # each helper file that the agent's code imports, and its sha256
-        weakref.finalize(self, self._runners.close).atexit = False
+    packages: dict[str, str | None]
+    wrong_file: str | None
+
+    def __init__(self, *, file_name: str, function_name: str, file_sha256: str, own_files: dict[str, str], settings: dict | None,
+                 model: str | None, folder: Path | None):
+        self._folders, self._digest, self.own_files = Folders(folder), file_sha256, own_files
         identity = {"file_sha256": file_sha256, "own_files": self.own_files, "function": function_name, "settings": settings or {},
                     "bridge": tree_digest(Path(__file__).parent), "max_refused_calls": MAX_REFUSED_CALLS}
         self.spec = AdapterSpec(adapter_id=f"{file_name}:{function_name}"[-200:], version=f"sha256:{file_sha256}",
@@ -55,6 +57,24 @@ class FunctionAgent(BaseAdapter):
     def digest(self) -> str:
         """The sha256 of the agent's own file, as it was read when the agent was loaded."""
         return self._digest
+
+
+class FunctionAgent(OwnAgent):
+    """An agent given as a function. It runs in this program, in a thread of its own that lasts from trial to trial."""
+
+    def __init__(self, function: Callable, *, own: FilesPythonFinds, **identity):
+        super().__init__(own_files=own.digests, **identity)
+        self.function, self._runners, self._own = function, Runners(), own
+        self._open: set[Bridge] = set()                # the trials of this agent that are running now
+        weakref.finalize(self, self._runners.close).atexit = False
+
+    @property
+    def packages(self) -> dict[str, str | None]:
+        return packages(self._own.outside)
+
+    @property
+    def wrong_file(self) -> str | None:
+        return self._own.wrong
 
     async def act(self, session: TrialSession) -> None:
         brief = BRIEFS.get(session.pack.pack_id)
@@ -76,8 +96,7 @@ class FunctionAgent(BaseAdapter):
             cut_off = bridge.used_old_tool
             session.agent_failed(error)
             with contextlib.suppress(Clash):           # this trial does not count anyway; the next one will say it
-                if self._own is not None:
-                    self._own.look()
+                self._own.look()
             raise
         except (asyncio.CancelledError, Exception):    # the lab ended it; a stop stays a stop, whatever is raised here
             self._check_files(session)
@@ -93,8 +112,7 @@ class FunctionAgent(BaseAdapter):
     def _check_files(self, session: TrialSession, ran: bool = True) -> None:
         """A trial in which the agent may have run another agent's helper is not a result of this agent. It ends like a crash."""
         try:
-            if self._own is not None:
-                self._own.look(ran)
+            self._own.look(ran)
         except Clash as clash:
             error = AgentError("WrongHelperFile", clash.short)
             session.agent_failed(error)
@@ -122,11 +140,19 @@ class _Run:
         there. When the lab cut the trial off, ``everything`` started in this trial is asked to stop: it must not go on using a
         model unseen. Tasks of earlier trials are not touched.
         """
+        for loop in self.bridge.agent_loops - {self.agent_loop} if everything else ():
+            with contextlib.suppress(RuntimeError):    # a plain function started it with ``asyncio.run``, and it may have closed
+                loop.call_soon_threadsafe(self._stop_own_loop, loop)
         if self.agent_loop is not None and self.agent_task is not None:
             try:
                 self.agent_loop.call_soon_threadsafe(self._stop_all if everything else self.agent_task.cancel)
             except RuntimeError:                       # its loop has closed: it is already done
                 pass
+
+    def _stop_own_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        for task in asyncio.all_tasks(loop):
+            if task.get_context().get(TRIAL) is self.bridge:
+                task.cancel()
 
     def _stop_all(self) -> None:
         """On the agent's loop: first the agent, which stops what it waits for itself; then whatever is still there."""
@@ -213,4 +239,4 @@ def _with_evidence_ids(report: Any, session: TrialSession) -> Any:
     return {**report, "evidence_ids": [real(name) for name in report["evidence_ids"]]}
 
 
-__all__ = ["FunctionAgent", "MODEL_NOT_DECLARED"]
+__all__ = ["FunctionAgent", "MODEL_NOT_DECLARED", "OwnAgent"]

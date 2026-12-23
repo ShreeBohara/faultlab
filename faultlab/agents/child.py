@@ -15,7 +15,7 @@ import threading
 import time
 
 GRACE_SECONDS = 1.0             # between "please stop" and the end of the process and everything it started
-TRIAL = 0                       # the number under which the lab sends the trial; the calls of the agent count from 1
+GO, TRIAL = 0, -1               # the numbers of the lab's own messages: run the file, and here is the trial. The agent's calls count from 1
 
 
 class Line:
@@ -25,7 +25,7 @@ class Line:
         os.set_inheritable(fd, False)                  # a program that the agent starts must not keep it open
         self._socket = socket.socket(fileno=fd)
         self._lock, self._answers = threading.Lock(), {}
-        self._process, self._number, self._ending = os.getpid(), TRIAL, False
+        self._process, self._number, self._ending = os.getpid(), 0, False
 
     def send(self, message: dict) -> None:
         body = json.dumps(message).encode()
@@ -110,31 +110,36 @@ class Line:
 
 def main() -> None:
     line = Line(int(sys.argv[1]))
-    start, trial = line.receive(), line.expect(TRIAL)
+    start, go, trial = line.receive(), line.expect(GO), line.expect(TRIAL)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))             # so that ``finally`` and ``atexit`` of the agent run
     atexit.register(line.wait_if_ending)                              # registered first, so it runs after the agent's own
     threading.Thread(target=line.listen, name="faultlab-line", daemon=True).start()
     sys.path[:], sys.argv[:] = start["path"], start["argv"]
     from faultlab.agents import loading
+    from faultlab.agents.folders import Folders
     line.send({"python": "runs"})                      # what fails before this is the lab's failure, and after it the agent's
     try:
-        function, files = loading.load_here(start["file"], start["function"])
+        agent = loading.LoadHere(start["file"], start["function"], start["also"])
+        folders = Folders(agent.path.parent)           # as they are before the agent can change them
+        line.send({"files": agent.files})
+        go.result()                                    # nothing of the agent runs before the lab has compared the hashes
+        function, more, packages = agent.run()
     except loading.AgentLoadError as error:
-        return line.send({"refused": str(error)})
-    line.send({"loaded": files})
-    run(line, function, trial.result(), start["file"])
+        import traceback
+        trace = "".join(traceback.format_exception(error.__cause__)) if error.__cause__ else ""
+        return line.send({"refused": str(error), "trace": trace})
+    line.send({"loaded": more, "packages": packages})
+    run(line, function, trial.result(), folders)
 
 
-def run(line: Line, function, trial: dict, file: str) -> None:
+def run(line: Line, function, trial: dict, folders) -> None:
     import asyncio
     import inspect
-    from pathlib import Path
     from faultlab.agents.briefs import BRIEFS
-    from faultlab.agents.folders import Folders
     from faultlab.agents.task import Task, agent_error, sealable
     from faultlab.lab.session import recordable
     from faultlab.packs import load_pack
-    line.brief, folders = BRIEFS[trial["pack_id"]], Folders(Path(file).parent)
+    line.brief = BRIEFS[trial["pack_id"]]
 
     def done(result) -> None:
         report, problem = sealable(*recordable(result), folders, load_pack(trial["pack_id"]).report_model)

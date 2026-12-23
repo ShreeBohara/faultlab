@@ -3,6 +3,7 @@ import asyncio
 import copy
 from pathlib import Path
 import re
+import runpy
 import threading
 import time
 
@@ -77,7 +78,7 @@ def test_the_correct_function_gets_the_built_in_agents_verdict(lab, pack_id, cas
 
 @pytest.mark.parametrize("pack_id,case", CASES)
 def test_an_async_function_does_the_same(lab, pack_id, case):
-    correct = load_agent(f"{EXAMPLES / FILES[pack_id]}:agent").function
+    correct = runpy.run_path(str(EXAMPLES / FILES[pack_id]))["agent"]
 
     async def agent(task):
         return await asyncio.to_thread(correct, task)

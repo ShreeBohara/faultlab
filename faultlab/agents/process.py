@@ -19,9 +19,8 @@ import subprocess
 import sys
 
 from faultlab.agents.briefs import BRIEFS
-from faultlab.agents.child import GRACE_SECONDS, TRIAL
-from faultlab.agents.function_agent import FunctionAgent, _with_evidence_ids
-from faultlab.agents.own_files import Clash
+from faultlab.agents.child import GO, GRACE_SECONDS, TRIAL
+from faultlab.agents.function_agent import OwnAgent, _with_evidence_ids
 from faultlab.agents.task import POLL_SECONDS, Bridge, limits_for
 from faultlab.core import FaultLabError
 from faultlab.lab.session import AgentError, ProtocolError, TrialSession
@@ -35,25 +34,36 @@ class AgentNotReady(FaultLabError):
     """The trial has ended before the agent could begin. That is no result of the agent."""
 
 
+class AgentRefused(Exception):
+    """The agent cannot be loaded. ``trace``: where its own code failed, if it did; ``ran``: some of it has run."""
+
+    def __init__(self, why: str, trace: str, ran: bool):
+        super().__init__(why)
+        self.trace, self.ran = trace, ran
+
+
 class AgentProcess:
     """One process with the agent loaded in it."""
 
-    def __init__(self, file: Path, function: str):
+    def __init__(self, file: Path, function: str, also: dict[str, str] | None = None):
         ours, theirs = socket.socketpair()
         try:
             self._process = subprocess.Popen(          # -P: this folder is not on the import path; -u: no ``print`` is lost
                 [sys.executable, *subprocess._args_from_interpreter_flags(), "-P", "-u", str(Path(__file__).with_name("child.py")),
                  str(theirs.fileno())], pass_fds=[theirs.fileno()], start_new_session=True)
-        except BaseException:
+        except OSError as error:
             ours.close()
-            raise
+            raise AgentNotReady(f"Python could not be started for the agent: {error}") from None
         finally:
             theirs.close()
         self._socket, self._writer, self._said_last = ours, None, False
-        self._start = {"path": _texts(sys.path), "argv": _texts(sys.argv), "file": str(file), "function": function}
+        self._start = {"path": _texts(sys.path), "argv": _texts(sys.argv), "file": str(file), "function": function, "also": also or {}}
 
-    async def load(self) -> dict:
-        """The first answer: ``loaded`` with the hashes of the agent's helper files, or ``refused`` with the reason."""
+    async def load(self, known: dict[str, str] | None = None) -> tuple[dict, dict, dict]:
+        """Have the agent's file run. Gives the hash of each of its files; the places of those that only showed when it ran, such
+        as a helper in a ``src/`` that it opens itself; and the versions of the packages it imports.
+
+        ``known``: the hashes from the first time. If a file has changed since, ``FilesChanged`` comes before any of it runs."""
         self._reader, self._writer = await asyncio.open_connection(sock=self._socket)
         await self.send(self._start)
         try:
@@ -62,9 +72,23 @@ class AgentProcess:
                     await self.receive()
                 except AgentError as error:
                     raise AgentNotReady(f"Python could not be started for the agent: {error.message}") from None
-                return await self.receive()
+                files = (await self._step("files"))["files"]
+                if known is not None and files != known:
+                    raise FilesChanged(files, known)
+                await self.send({"answers": GO})
+                loaded = await self._step("loaded", ran=True)
+                also = {name: place for name, (place, _) in loaded["loaded"].items()}
+                return {**files, **{name: sha for name, (_, sha) in loaded["loaded"].items()}}, also, loaded["packages"]
         except TimeoutError:
             raise AgentNotReady(f"it was not loaded within {LOAD_SECONDS:.0f} seconds") from None
+
+    async def _step(self, name: str, ran: bool = False) -> dict:
+        message = await self.receive()
+        if "refused" in message:
+            raise AgentRefused(str(message["refused"]), str(message.get("trace", "")), ran)
+        if not isinstance(message.get(name), dict):
+            raise AgentError("AgentProcessFailed", NO_MESSAGE)
+        return message
 
     async def send(self, message: dict) -> None:
         body = json.dumps(message).encode()
@@ -89,7 +113,7 @@ class AgentProcess:
             raise AgentError("AgentProcessFailed", NO_MESSAGE) from None
         finally:
             reading.cancel()
-        raise AgentError("AgentProcessEnded", f"the agent's process ended without a report ({await self._how()})")
+        raise AgentError("AgentProcessEnded", f"the agent's process ended ({await self._how()})")
 
     async def _read(self) -> dict:
         size, = struct.unpack(">I", await self._reader.readexactly(4))
@@ -137,6 +161,15 @@ class AgentProcess:
             pass
 
 
+class FilesChanged(FaultLabError):
+    """A trial would run other code than the plan names, so it does not begin."""
+
+    def __init__(self, files: dict[str, str], known: dict[str, str]):
+        names = sorted(name for name in {*files, *known} if files.get(name) != known.get(name))
+        super().__init__(f"{', '.join(names)[:300]} changed after this agent was loaded, so its trials would not all run the same code. "
+                         "Start the program again.")
+
+
 def _tell(session: TrialSession, what: str) -> None:
     """Starting and ending the process is not the agent's time. ``agent_starts`` and ``agent_ends`` come with package 3."""
     getattr(session, what, lambda: None)()
@@ -147,7 +180,7 @@ def _texts(entries: list) -> list[str]:
     return [entry for entry in entries if isinstance(entry, str)]
 
 
-def load_once(file: Path, function: str) -> dict:
+def load_once(file: Path, function: str) -> tuple[dict, dict, dict]:
     """Load the agent in a process that ends at once, to find out before the first trial whether it can be loaded."""
     process = AgentProcess(file, function)
 
@@ -166,12 +199,15 @@ def load_once(file: Path, function: str) -> dict:
         other_thread.shutdown(wait=False)
 
 
-class PathAgent(FunctionAgent):
-    """An agent named by its path. Its identity is made as for a function; each trial runs in a new process."""
+class PathAgent(OwnAgent):
+    """An agent named by its path. Each trial runs in a new process. ``files`` holds the hash of each of its files by its name."""
 
-    def __init__(self, file: Path, **identity):
-        super().__init__(None, folder=file.parent, **identity)
-        self._file, self._name = file, identity["function_name"]
+    def __init__(self, file: Path, function: str, files: dict[str, str], also: dict[str, str], packages: dict[str, str | None], *,
+                 settings: dict | None, model: str | None):
+        self._file, self._name, self._files, self._also = file, function, files, also
+        self.packages, self.wrong_file = packages, None
+        super().__init__(file_name=file.name, function_name=function, file_sha256=files[file.name], settings=settings, model=model,
+                         own_files={name: sha for name, sha in files.items() if name != file.name}, folder=file.parent)
 
     async def act(self, session: TrialSession) -> None:
         brief = BRIEFS.get(session.pack.pack_id)
@@ -179,14 +215,14 @@ class PathAgent(FunctionAgent):
             raise ProtocolError(f"No task text is written for {session.pack.pack_id}")
         session.expect_reported_usage()
         bridge = Bridge(session, brief, limits_for(session, brief), folders=self._folders)
-        process, ready = AgentProcess(self._file, self._name), False
+        process, ready, self.wrong_file = AgentProcess(self._file, self._name, self._also), False, None
         try:
-            loaded = await process.load()
-            if "loaded" not in loaded:
-                raise AgentError("AgentLoadError", self._folders.text(str(loaded.get("refused"))))
-            if loaded["loaded"] != {"": self.digest, **self.own_files}:
-                self._own._found = Clash("The files of the agent have changed since it was loaded. Start the program again.")
-                raise AgentError("WrongHelperFile", self._own._found.short)          # the worker looks at ``_found`` too
+            try:
+                _, _, self.packages = await process.load(self._files)
+            except AgentRefused as refused:
+                if not refused.ran:                    # it could be read when the batch began
+                    raise FilesChanged({}, {self._file.name: ""}) from None
+                raise AgentError("AgentLoadError", self._folders.text(str(refused))) from None
             ready = True
             _tell(session, "agent_starts")
             await process.send({"answers": TRIAL, "pack_id": brief.pack_id, "limits": bridge.limits,
@@ -197,6 +233,10 @@ class PathAgent(FunctionAgent):
             session.submit(_with_evidence_ids(report, session) if brief.cites_evidence_ids else report, problem)
         except AgentError as error:
             session.agent_failed(error)
+            raise
+        except FilesChanged as error:                  # not an ``AgentError``: this is no result of the agent
+            self.wrong_file = str(error)
+            session.agent_failed(AgentError("WrongHelperFile", self.wrong_file))
             raise
         except asyncio.CancelledError:
             if not ready:
@@ -227,4 +267,4 @@ class PathAgent(FunctionAgent):
                 bridge.ended.result()
 
 
-__all__ = ["AgentNotReady", "AgentProcess", "PathAgent", "load_once"]
+__all__ = ["AgentNotReady", "AgentProcess", "AgentRefused", "FilesChanged", "PathAgent", "load_once"]

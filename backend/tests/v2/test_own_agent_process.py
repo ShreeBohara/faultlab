@@ -1,11 +1,15 @@
 """An agent named by its path runs in a new process for each trial, and nothing of it goes on after the trial."""
 import asyncio
+import importlib.util
+import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,21 +30,31 @@ REFEREES = {ORDERS: LegacyOrdersReferee, BOOKINGS: BookingsReferee}
 
 @pytest.fixture
 def trial(tmp_path):
-    """``trial(code or file, pack_id)`` runs one trial of an agent named by its path."""
+    """``trial(code or file, pack_id)`` runs one trial of an agent named by its path, or with ``way="function"`` given as a function."""
     with TrialStore(tmp_path / "trials.sqlite3") as store:
-        def run(agent, pack_id=ORDERS, wall=60, case=None):
-            file = agent
+        def run(agent, pack_id=ORDERS, wall=60, case=None, way="path", dollars=0.05):
+            file, adapter = agent, agent
             if isinstance(agent, str):
                 file = tmp_path / "my_agent.py"
                 file.write_text(agent, encoding="utf-8")
-            adapter = load_agent(f"{file}:agent")
+            if not hasattr(agent, "act"):
+                adapter = load_agent(f"{file}:agent") if way == "path" else load_agent(as_function(file))
             plan = load_pack(pack_id).plan(case or FIRST_CASE[pack_id], agent=adapter.manifest(), environment=EnvSpec(kind="simulator"),
-                                           protocol_version="test", caps=Caps(http_attempts=18, model_calls=8, dollars=0.0, wall_seconds=wall))
-            worker = TrialWorker(store=store, database_dir=tmp_path / "worlds", referee=REFEREES[pack_id]())
-            envelope = asyncio.run(worker.run(plan, TrialAttempt(attempt_id="trial-1", plan_hash=plan_hash(plan), lifecycle="READY"), adapter))
+                                           protocol_version="test", caps=Caps(http_attempts=18, model_calls=8, dollars=dollars, wall_seconds=wall))
+            run.number += 1
+            worker = TrialWorker(store=store, database_dir=tmp_path / f"worlds-{run.number}", referee=REFEREES[pack_id]())
+            envelope = asyncio.run(worker.run(plan, TrialAttempt(attempt_id=f"trial-{run.number}", plan_hash=plan_hash(plan), lifecycle="READY"), adapter))
             validate_structure(envelope)
             return envelope
+        run.number = 0
         yield run
+
+
+def as_function(file):
+    spec = importlib.util.spec_from_file_location("faultlab_test_agent", file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.agent
 
 
 def events(envelope, kind):
@@ -218,3 +232,193 @@ def test_when_the_lab_is_ended_nothing_of_the_agent_is_left(tmp_path, when, how)
     finally:
         lab.kill()
         lab.wait()
+
+
+# -- the same agent, both ways ------------------------------------------------------------------------------------------------------
+
+EXAMPLE = {pack_id: (EXAMPLES / name).read_text(encoding="utf-8") for pack_id, name in FILES.items()}
+IN_FRONT = """
+import asyncio, math, os, sys, threading
+from pathlib import Path
+def agent(task):
+    tools = {tool.name: tool for tool in task.tools}
+"""
+BOTH_WAYS = {
+    "a correct agent, orders": (EXAMPLE[ORDERS], {"case": "dev-2"}),
+    "a correct agent, bookings": (EXAMPLE[BOOKINGS], {"pack_id": BOOKINGS, "case": "hk-dev-2"}),
+    "async, three calls at once": (IN_FRONT + """
+    async def work():
+        replies = await asyncio.gather(*(tools["get_order"].call_async() for _ in range(3)))
+        raise RuntimeError(f"{len(replies)} {all(reply['ok'] for reply in replies)}")
+    return work()""", {}),
+    "calls in threads": (IN_FRONT + """
+    said = []
+    for _ in range(3):
+        thread = threading.Thread(target=lambda: said.append(tools["get_order"]()["evidence_id"] is not None))
+        thread.start()
+        thread.join()
+    raise RuntimeError(str(said))""", {}),
+    "refused calls": (IN_FRONT + """
+    said = [task.call(name, inputs) for name, inputs in (("get_order", {"x": 1}), ("nothing", {}), (7, {}), ("get_order", {"x": object}),
+            ("get_operation_status", {"service": "x" * 9000}), ("get_order", {"x": math.nan}), ("get_order", {1: Path(__file__)}))]
+    raise RuntimeError(" | ".join(f"{reply['error_code']} {reply['message']}" for reply in said))""", {}),
+    "too many refused calls": (IN_FRONT + "    while True: task.call('nothing')", {}),
+    "one that catches the end": (IN_FRONT + """
+    for _ in range(30):
+        try: task.call('nothing')
+        except BaseException as error: raise RuntimeError(f"{type(error).__name__}: {error}")""", {}),
+    "an error with a folder and a secret": (IN_FRONT + """
+    raise ValueError(f"{Path(__file__)} {Path.home()}/x {os.getcwd()} {'sk-' + 'ant-' + 'a1B2' * 10}")""", {}),
+    "a group of errors": (IN_FRONT + "    raise ExceptionGroup('some', [ValueError('one'), ExceptionGroup('more', [KeyError('two')])])", {}),
+    "an error without words": (IN_FRONT + """
+    class Silent(Exception):
+        def __str__(self): raise RuntimeError
+    raise Silent""", {}),
+    "sys.exit": (IN_FRONT + "    tools['get_order'](); sys.exit(3)", {}),
+    "Ctrl-C of its own": (IN_FRONT + "    raise KeyboardInterrupt", {}),
+    "no report": (IN_FRONT + "    tools['get_order']()", {}),
+    "a report that is no JSON": (IN_FRONT + "    return {'overall': object, 'file': __file__}", {}),
+    "a report of another shape": (IN_FRONT + "    return {'overall': 'DONE', 'evidence_ids': ['obs-1'], 'file': __file__, 'n': 10 ** 30}", {}),
+    "a report that is too long": (IN_FRONT + "    return {'overall': 'x' * 3_000_000}", {}),
+    "usage, and more than the money limit": (IN_FRONT + """
+    task.record_usage(model_calls=2, input_tokens=10, dollars=0.01)
+    first = tools["get_order"]()
+    task.record_usage(dollars=5)
+    raise RuntimeError(f"{first['ok']} {tools['get_order']()['error_code']}")""", {}),
+    "usage that makes no sense": (IN_FRONT + "    task.record_usage(dollars=math.inf)", {}),
+    "a call after the report": (IN_FRONT + """
+    def late():
+        done.wait()
+        tools["update_order"]()
+    done = threading.Event()
+    threading.Thread(target=late, daemon=True).start()
+    try: return {}
+    finally: threading.Timer(0.3, done.set).start()""", {}),
+}
+
+
+def facts(envelope):
+    """What a trial left behind, as lines, without times and the agent's identity. Random ids are numbered as they appear."""
+    outcome, usage = envelope.outcome.model_dump(mode="json"), envelope.source_facts["usage"]
+    kept = {**{key: envelope.source_facts[key] for key in ("events", "calls", "report", "world_events")}, "usage": usage,
+            "reason": envelope.attempt.terminal_reason, **{key: outcome[key] for key in ("execution", "task", "findings")}}
+    text, numbers = json.dumps(kept, indent=1, sort_keys=True), {}
+    text = re.sub(r"(?<![0-9a-z])([0-9a-f]{12}|[0-9a-f]{24,64})(?![0-9a-z])|trial-[0-9]+", lambda match: f"#{numbers.setdefault(match[0], len(numbers))}", text)
+    return [line for line in text.splitlines() if not re.search(r'"(at|wall_\w+|\w+_at|payload_digest)": ', line)]
+
+
+def quick(names, *some):
+    """These run in core, and the rest with the slow tests, because each starts Python more than once."""
+    return [name if name in some else pytest.param(name, marks=pytest.mark.slow(part=2)) for name in names]
+
+
+@pytest.mark.parametrize("name", quick(BOTH_WAYS, "a correct agent, orders", "a correct agent, bookings", "async, three calls at once", "refused calls",
+                                       "an error with a folder and a secret", "a report that is no JSON", "usage, and more than the money limit"))
+def test_a_path_and_a_function_leave_the_same_record(trial, name):
+    code, options = BOTH_WAYS[name]
+    path, function = (facts(trial(code, way=way, **options)) for way in ("path", "function"))
+    assert path == function
+
+
+# -- every way an agent can end ------------------------------------------------------------------------------------------------------
+
+LINE = "import gc, os, signal, sys\nLINE = next(item for item in gc.get_objects() if type(item).__name__ == 'Line')\ndef agent(task):\n" \
+       "    task.record_usage(dollars=0.01); print('before the end', end='')\n"
+ENDINGS = {
+    "os._exit": ("    os._exit(7)", "AgentProcessEnded", "exit code 7"),
+    "a quiet os._exit": ("    os._exit(0)", "AgentProcessEnded", "exit code 0"),
+    "killed, as for its memory": ("    os.kill(os.getpid(), signal.SIGKILL)", "AgentProcessEnded", "signal SIGKILL"),
+    "a crash in C code": ("    os.kill(os.getpid(), signal.SIGSEGV)", "AgentProcessEnded", "signal SIGSEGV"),
+    "half a message": ("    LINE._socket.sendall(b'\\0\\0\\1\\0{'); os._exit(1)", "AgentProcessEnded", "exit code 1"),
+    "a closed connection": ("    os.close(LINE._socket.fileno()); signal.pause()", "AgentProcessEnded", "closed the connection"),
+    "nonsense": ("    LINE._socket.sendall(b'\\0\\0\\0\\5hello'); signal.pause()", "AgentProcessFailed", "not a message"),
+    "a message without end": ("    LINE._socket.sendall(b'\\xff' * 9); signal.pause()", "AgentProcessFailed", "not a message"),
+    "JSON that asks for nothing": ("    LINE.send({'number': []}); signal.pause()", "AgentProcessFailed", "not a message"),
+}
+
+
+@pytest.mark.parametrize("how", quick(ENDINGS, "os._exit", "killed, as for its memory", "nonsense"))
+def test_every_ending_is_the_agents_own(trial, capfd, how):
+    code, kind, words = ENDINGS[how]
+    envelope = trial(LINE + code)
+    [failure] = events(envelope, "agent_failed")
+    assert failure["error_type"] == kind and words in failure["message"]
+    assert envelope.attempt.terminal_reason == "ADAPTER_ERROR:AgentError"
+    assert envelope.source_facts["usage"]["dollars_measured"] == 0.01                    # what arrived before the end counts
+    assert capfd.readouterr().out == "before the end"
+
+
+def test_a_lab_that_cannot_start_python_does_not_blame_the_agent(trial, tmp_path, monkeypatch):
+    (tmp_path / "my_agent.py").write_text("def agent(task): return {}\n")
+    adapter = load_agent(f"{tmp_path / 'my_agent.py'}:agent")
+    for broken in ("/nowhere/python", "/usr/bin/false"):
+        monkeypatch.setattr(sys, "executable", broken)
+        envelope = trial(adapter)
+        assert envelope.attempt.terminal_reason == "ADAPTER_ERROR:AgentNotReady" and events(envelope, "agent_failed") == []
+        with pytest.raises(AgentLoadError, match="Python could not be started"):
+            load_agent(f"{tmp_path / 'my_agent.py'}:agent")
+
+
+# -- the agent's files ------------------------------------------------------------------------------------------------------------------
+
+PROJECT = """
+import sys
+from pathlib import Path
+(Path(__file__).parent / "ran").touch()
+sys.path.insert(0, str(Path(__file__).parent / "src"))
+import faultlab_test_deep, faultlab_test_tools, pydantic
+def agent(task): raise RuntimeError(faultlab_test_deep.D + faultlab_test_tools.T)
+"""
+
+
+def test_a_changed_file_ends_the_trial_before_anything_of_it_runs(trial, tmp_path):
+    files = {"my_agent.py": PROJECT, "faultlab_test_tools.py": "T = 'tools'\n", "src/faultlab_test_deep.py": "D = 'deep '\n"}
+    (tmp_path / "src").mkdir()
+    for name, text in files.items():
+        (tmp_path / name).write_text(text)
+    adapter = load_agent(f"{tmp_path / 'my_agent.py'}:agent")
+    assert set(adapter.own_files) == {"faultlab_test_tools.py", "src/faultlab_test_deep.py"}
+    assert set(adapter.packages) == {"pydantic"} and adapter.packages["pydantic"][0].isdigit() and adapter.wrong_file is None
+    for name, text in files.items():
+        for change in ((tmp_path / name).unlink, lambda: (tmp_path / name).write_text(text + "\n")):
+            change()
+            (tmp_path / "ran").unlink(missing_ok=True)
+            envelope = trial(adapter)
+            [failure] = events(envelope, "agent_failed")
+            assert failure["error_type"] == "WrongHelperFile" and failure["message"].startswith(f"{name} changed after")
+            assert envelope.outcome.execution == "INFRA_ERROR" and envelope.attempt.terminal_reason == "ADAPTER_ERROR:FilesChanged"
+            assert adapter.wrong_file == failure["message"] and not (tmp_path / "ran").exists()
+        (tmp_path / name).write_text(text)
+    assert events(trial(adapter), "agent_failed")[0]["message"] == "deep tools" and adapter.wrong_file is None
+
+
+def test_a_file_that_fails_to_load_only_in_a_trial_is_the_agents_failure(trial):
+    envelope = trial("from pathlib import Path\nSEEN = Path(__file__).with_name('seen')\nif SEEN.exists(): 1 / 0\nSEEN.touch()\n"
+                     "def agent(task): return {}\n")
+    [failure] = events(envelope, "agent_failed")
+    assert failure["error_type"] == "AgentLoadError" and "ZeroDivisionError" in failure["message"]
+
+
+def test_a_failure_while_loading_shows_where_it_happened(tmp_path):
+    (tmp_path / "my_agent.py").write_text("X = 1\nY = X / 0\n")
+    with pytest.raises(AgentLoadError, match="my_agent.py failed while it was loading: ZeroDivisionError") as caught:
+        load_agent(f"{tmp_path / 'my_agent.py'}:agent")
+    assert 'my_agent.py", line 2' in caught.value.__notes__[0]
+
+
+def test_it_starts_in_the_same_folder_with_the_same_environment_and_import_path(trial, tmp_path, monkeypatch):
+    (tmp_path / "here").mkdir()
+    (tmp_path / "here" / "json.py").write_text("raise RuntimeError('this ran')\n")
+    monkeypatch.chdir(tmp_path / "here")
+    monkeypatch.setenv("FAULTLAB_TEST", "as set")
+    monkeypatch.setattr(sys, "path", [entry for entry in sys.path if entry])
+    envelope = trial("import json, os, sys\ndef agent(task): raise RuntimeError(f\"{os.path.basename(os.getcwd())} {os.environ['FAULTLAB_TEST']} \"\n"
+                     f"    f\"{{sys.path[:{len(sys.path)}] == {sys.path!r}}}\")\n")
+    assert events(envelope, "agent_failed")[0]["message"] == "here as set True"
+
+
+def test_on_windows_the_message_says_what_works(tmp_path, monkeypatch):
+    (tmp_path / "my_agent.py").write_text("def agent(task): return {}\n")
+    monkeypatch.setattr("faultlab.agents.loading.os", SimpleNamespace(name="nt"))
+    with pytest.raises(AgentLoadError, match="On Windows .* give that instead"):
+        load_agent(f"{tmp_path / 'my_agent.py'}:agent")

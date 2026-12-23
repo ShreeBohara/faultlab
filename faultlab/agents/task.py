@@ -130,6 +130,7 @@ class Bridge:
         self.over: str | None = None                               # why no further call is taken
         self.made = self.refused = 0
         self.left_over_seen = self.used_old_tool = False
+        self.agent_loops: set[asyncio.AbstractEventLoop] = set()   # those on which the agent has used a tool
 
     # -- the agent's side ------------------------------------------------------------------------------
 
@@ -153,6 +154,8 @@ class Bridge:
         caller = TRIAL.get()
         if os.getpid() != self.process:
             return
+        if (loop := asyncio._get_running_loop()) is not None:
+            self.agent_loops.add(loop)
         if self.over is not None and (caller is None or caller.over is not None):      # old work with its old tools: TrialOver follows
             for trial in list(self.open_trials):       # whoever waits for that work finds the reason in the record
                 trial._name_left_over(name, inputs)

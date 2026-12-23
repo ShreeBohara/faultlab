@@ -9,20 +9,18 @@ from __future__ import annotations
 import functools
 from hashlib import sha256
 import inspect
-import itertools
 import json
+import os
 from pathlib import Path
 import sys
 from types import ModuleType
 from typing import Any, Callable
 
 from faultlab.agents.function_agent import FunctionAgent
-from faultlab.agents.own_files import Clash, FilesPythonFinds, OwnFiles
-from faultlab.agents.process import AgentNotReady, PathAgent, load_once
+from faultlab.agents.own_files import Clash, FilesPythonFinds, OwnFiles, packages
+from faultlab.agents.process import AgentNotReady, AgentRefused, PathAgent, load_once
 from faultlab.core import FaultLabError
 from faultlab.lab.session import AgentError
-
-_numbers = itertools.count(1)
 
 
 class AgentLoadError(FaultLabError, ValueError):
@@ -35,27 +33,27 @@ def load_agent(agent: str | Callable, *, settings: dict | None = None, model: st
     ``settings`` is a small JSON object that becomes part of the agent's identity. It is required for a callable that carries
     values its file does not show, such as a closure or a ``functools.partial``. ``model`` names the model for the record.
 
-    The helper files that its code imports belong to the agent: for a path the files beside it, for a function those that Python
-    finds, wherever they lie (see ``own_files``). Two agents in one program whose files clash, such as two different
-    ``tools.py``, are refused: run them as two separate commands.
+    An agent named by its path runs in a new process for each trial, and this program never imports its file. A function runs in
+    this program. The helper files that its code imports belong to the agent: for a path the files beside it, for a function those
+    that Python finds, wherever they lie (see ``own_files``). Two functions whose files clash, such as two different ``tools.py``,
+    are refused: name such agents by their path.
     """
     settings = _settings(settings)
     if model is not None and (not isinstance(model, str) or not 1 <= len(model) <= 200):
         raise AgentLoadError("model must be a name of 1 to 200 characters")
     if isinstance(agent, str):
         path, name = _split(agent)
-        source = _read(path)
-        own = _checked(lambda: OwnFiles(path, source))
+        if os.name == "nt":
+            raise AgentLoadError("On Windows an agent cannot be named by its path yet. Import its function and give that instead.")
         try:
-            answer = load_once(path, name)
-        except AgentError as error:
-            raise AgentLoadError(f"{path.name} could not be loaded: {error.message}") from None
-        except AgentNotReady as error:
-            raise AgentLoadError(f"{path.name} could not be loaded: {error}") from None
-        if "loaded" not in answer:
-            raise AgentLoadError(str(answer.get("refused")))
-        return PathAgent(path, file_name=path.name, function_name=name, file_sha256=sha256(source).hexdigest(),
-                         own=own, settings=settings, model=model)
+            return PathAgent(path, name, *load_once(path, name), settings=settings, model=model)
+        except AgentRefused as refused:
+            error = AgentLoadError(str(refused))
+            if refused.trace:
+                error.add_note(refused.trace)
+            raise error from None
+        except (AgentError, AgentNotReady) as error:
+            raise AgentLoadError(f"{path.name} could not be loaded: {getattr(error, 'message', error)}") from None
     if not callable(agent):
         raise AgentLoadError(f'Give a function, or a string such as "my_agent.py:agent", not a {type(agent).__name__}')
     _check(agent, getattr(agent, "__qualname__", type(agent).__name__))
@@ -69,16 +67,23 @@ def load_agent(agent: str | Callable, *, settings: dict | None = None, model: st
                          own=own, settings=settings, model=model, folder=path.parent)
 
 
-def load_here(file: str, name: str) -> tuple[Callable, dict[str, str]]:
-    """In the agent's own process: run the file. Gives the function, and the hash of each file (its own under "")."""
-    path = Path(file)
-    source = _read(path)
-    own = _checked(lambda: OwnFiles(path, source))
-    _checked(own.check)
-    function = _find(_execute(path, source, own, name), name, path)
-    _check(function, f"{path.name}:{name}")
-    _checked(own.look)
-    return function, {"": sha256(source).hexdigest(), **own.digests}
+class LoadHere:
+    """In the agent's own process: read its files, and then run them. ``also``: those that only showed when it ran before."""
+
+    def __init__(self, file: str, name: str, also: dict[str, str]):
+        self.path, self.name = Path(file), name
+        self.source = _read(self.path)
+        self.own = _checked(lambda: OwnFiles(self.path, self.source))
+        self.files = {self.path.name: sha256(self.source).hexdigest(), **self.own.digests,
+                      **{key: sha256(Path(place).read_bytes()).hexdigest() for key, place in also.items() if Path(place).is_file()}}
+
+    def run(self) -> tuple[Callable, dict[str, tuple[str, str]], dict[str, str | None]]:
+        """The function, the place and the hash of what the agent has loaded beyond ``files``, and the packages it imports."""
+        _checked(self.own.open)
+        function = _find(_execute(self.path, self.source, self.name), self.name, self.path)
+        _check(function, f"{self.path.name}:{self.name}")
+        more = _checked(lambda: {key: (str(file), sha256(file.read_bytes()).hexdigest()) for key, file in self.own.also_loaded().items()})
+        return function, more, packages(self.own.outside)
 
 
 # -- a file and a function's name ------------------------------------------------------------------------------------
@@ -102,30 +107,23 @@ def _read(path: Path) -> bytes:
         raise AgentLoadError(f"{path} cannot be read: {error.strerror}") from None
 
 
-def _execute(path: Path, source: bytes, own: OwnFiles, name: str) -> ModuleType:
-    """Run exactly the bytes that were read and hashed, as a module of its own, with the file's folder open to its imports."""
+def _execute(path: Path, source: bytes, name: str) -> ModuleType:
+    """Run exactly the bytes that were read and hashed, as a module of its own."""
     try:
         code = compile(source, str(path), "exec", dont_inherit=True)
     except (SyntaxError, ValueError) as error:         # ValueError: null bytes
         line = f", line {error.lineno}" if getattr(error, "lineno", None) else ""
         raise AgentLoadError(f"{path.name}{line} is not valid Python: {getattr(error, 'msg', None) or error}") from None
     # A private name: the file may be called like an installed module without replacing it.
-    module = ModuleType(f"_faultlab_agent_{next(_numbers)}_{path.stem}")
+    module = ModuleType(f"_faultlab_agent_{path.stem}")
     module.__file__ = str(path)
-    own.open()
     sys.modules[module.__name__] = module
     try:
         exec(code, module.__dict__)
     except (Exception, SystemExit) as error:
-        _undo(module, own)
         raise AgentLoadError(f"{path.name} failed while it was loading: {type(error).__name__}: {str(error)[:300]}"
                              + _package_hint(path, error, name)) from error
     return module
-
-
-def _undo(module: ModuleType, own: OwnFiles) -> None:
-    sys.modules.pop(module.__name__, None)
-    own.forget()
 
 
 def _checked(step: Callable[[], Any]) -> Any:
