@@ -20,7 +20,8 @@ from typing import Any
 
 from effectsafe import JournalError, UnsafeResend
 from faultlab.agents.briefs import TaskBrief, shown
-from faultlab.lab.session import AgentError, CapExhausted, TrialSession
+from faultlab.agents.folders import Folders
+from faultlab.lab.session import AgentError, CapExhausted, TrialSession, _clipped, _shape_problem, plain_text, without_secrets
 
 MAX_REFUSED_CALLS = 10          # wrong or surplus calls an agent gets an answer to; the next one ends the trial
 TURNS = 8                       # the bookings checks give an agent this many turns, the last one for its report
@@ -119,8 +120,10 @@ class Task:
 class Bridge:
     """The one way from the agent's threads to the trial session. Everything named ``_on_lab`` runs on the lab's loop."""
 
-    def __init__(self, session: TrialSession, brief: TaskBrief, limits: dict, open_trials: set["Bridge"] = frozenset()):
+    def __init__(self, session: TrialSession, brief: TaskBrief, limits: dict, open_trials: set["Bridge"] = frozenset(),
+                 folders: Folders | None = None):
         self.session, self.brief, self.limits = session, brief, limits
+        self.folders = folders or Folders()                        # everything the agent says passes through it before it is sealed
         self.open_trials = open_trials                             # of the same agent, for work that comes back too late
         self.loop, self.lab_thread, self.process = asyncio.get_running_loop(), threading.get_ident(), os.getpid()
         self.ended: asyncio.Future = self.loop.create_future()     # (report, problem) from recordable, or why the trial stops here
@@ -158,7 +161,7 @@ class Bridge:
         if caller.over is None:                        # the agent kept a tool: its present trial ends here, with the reason
             caller.used_old_tool = True
             error = TrialOver(STALE_TOOL)
-            caller.finish(None, agent_error(error, frames=traceback.extract_stack()))
+            caller.finish(None, agent_error(error, frames=traceback.extract_stack(), folders=self.folders))
             raise error
         if self.over is None:
             self._name_left_over(name, inputs)
@@ -170,8 +173,16 @@ class Bridge:
         except RuntimeError:                           # the run is over
             pass
 
+    def without_folders(self, report: Any, problem: str | None) -> tuple[Any, str | None]:
+        """A report from ``recordable`` as it may be sealed. It is judged as the agent wrote it, not by its shorter form."""
+        shorter = self.folders.value(report)
+        if shorter is not report and problem is None:
+            problem = _shape_problem(self.session.pack.report_model, report)
+        return shorter, problem and self.folders.text(problem)
+
     def earlier_work(self, names: list[str], number: int, asked_to_stop: int) -> None:
         """From the agent's thread, before the agent starts: tasks of earlier trials that are still there."""
+        names = [self.folders.text(name) for name in names]
         def record():
             if self in self.open_trials:               # the agent may have finished already, but the trial is still open
                 self.session.earlier_work_running(names, number, asked_to_stop)
@@ -228,6 +239,7 @@ class Bridge:
             return self._refuse(name, inputs, "MONEY_LIMIT", "The money limit of this trial is reached. Hand over your report now.")
         if self.made >= self.limits["tool_calls"]:
             return self._refuse(name, inputs, "TOOL_CALL_LIMIT", "You have used all your tool calls. Hand over your report now.")
+        inputs = self.folders.value(inputs)            # a path is no name of this task, neither before nor after
         seen = len(self.session.observations)
         request = self.brief.request(name, inputs, self.session.intent)
         try:
@@ -262,7 +274,11 @@ class Bridge:
     def _left_over_on_lab(self, name: Any, inputs: Any) -> None:
         if self.over is None and not self.left_over_seen:           # once is enough for the reader
             self.left_over_seen = True
-            self.session.refuse_call(name, inputs, "EARLIER_TRIAL", LEFT_OVER)
+            self._record_refusal(name, inputs, "EARLIER_TRIAL", LEFT_OVER)
+
+    def _record_refusal(self, name: Any, inputs: Any, code: str, message: str) -> None:
+        name, inputs = _clipped(name), _clipped(inputs)              # first small and plain, whatever the agent has passed
+        self.session.refuse_call(self.folders.value(name), self.folders.value(inputs), code, message)
 
     def _reply(self, index: int) -> dict:
         observation = self.session.observations[index]
@@ -274,7 +290,8 @@ class Bridge:
 
     def _refuse(self, name: Any, inputs: Any, code: str, message: str) -> tuple[dict | None, str | None]:
         self.refused += 1
-        self.session.refuse_call(name, inputs, code, message)
+        message = self.folders.text(message)           # the agent reads the same words as the record
+        self._record_refusal(name, inputs, code, message)
         if self.refused > MAX_REFUSED_CALLS:
             return self._end(CapExhausted("refused_calls", MAX_REFUSED_CALLS))
         return {"ok": False, "evidence_id": None, "http_status": None, "error_code": code, "message": message, "data": None}, None
@@ -309,7 +326,8 @@ class Bridge:
             pass
 
 
-def agent_error(error: BaseException, message: str | None = None, frames: list | None = None) -> AgentError:
+def agent_error(error: BaseException, message: str | None = None, frames: list | None = None,
+                folders: Folders | None = None) -> AgentError:
     """The agent's exception in a form the record can hold: its type, its message, and the last line of the agent's code.
 
     A group of errors, as an ``asyncio.TaskGroup`` raises it, is named by the first real error inside.
@@ -327,7 +345,9 @@ def agent_error(error: BaseException, message: str | None = None, frames: list |
     except Exception:
         message = "(the error has no readable message)"
     message += f" (and {others} more error{'s' if others > 1 else ''})" if others else ""
-    return AgentError(type(error).__name__, message, f"{Path(last.filename).name}, line {last.lineno}" if last else "")
+    folders = folders or Folders()
+    message = folders.text(without_secrets(message))   # in this order: a secret is known by its full text
+    return AgentError(folders.text(plain_text(type(error).__name__, 500)), message, f"{Path(last.filename).name}, line {last.lineno}" if last else "")
 
 
 def _inputs(inputs: tuple, named: dict) -> Any:
