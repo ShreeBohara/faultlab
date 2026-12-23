@@ -57,8 +57,12 @@ def load_rule_policy(path):
     return policy_from_json(Path(path).read_text(encoding="utf-8"))
 
 
-def build_adapter(args):
-    """The registered adapter; the model Actor needs a model, explicit live authorization and the owner's settings."""
+def build_adapter(args, *, trials: int):
+    """The registered adapter; the model Actor needs a model, explicit live authorization and the owner's settings.
+
+    A live agent is priced here, before the run creates its store: the batch's largest possible cost, ``trials``
+    times the trial bound or a smaller ``--batch-dollars``, must fit under the monthly cap (``app.providers.admission``).
+    """
     policy = load_rule_policy(getattr(args, "rule_policy", None))
     presentation = getattr(args, "advice_presentation", None) or "expectation"
     if args.adapter not in ("model-actor", "claude-agent", "pack-actor"):
@@ -69,15 +73,19 @@ def build_adapter(args):
         raise ValueError(f"{args.adapter} needs --model (provider:model for model-actor; an API model id for claude-agent)")
     if not args.execute_live:
         raise ValueError(f"{args.adapter} makes live model calls; pass --execute-live to authorize them (declaration and ledger entry first)")
-    if args.dollars <= 0:
+    if not 0 < args.dollars < float("inf"):
         raise ValueError("a live run needs a positive --dollars bound per trial and batch")
     _backend_on_path()
     from app.config import Settings
+    from app.providers.admission import check_paid_run, subscription_price
     settings = Settings.from_env()
     if args.adapter == "claude-agent":
         # The Claude Code CLI on the owner's subscription: no API key is used; the bound is the API-equivalent price.
         return load_adapter("claude-agent", model=args.model, cli_path=settings.faultlab_claude_code_bin.strip() or None, rule_policy=policy,
-                            advice_presentation=presentation)
+                            advice_presentation=presentation, rates=subscription_price(settings, args.model).rates)
+    planned = trials * args.dollars
+    check_paid_run(settings, "actor", model=args.model,
+                   planned_usd=planned if args.batch_dollars is None else min(args.batch_dollars, planned))
     from app.providers.runtime import RuntimeProvider
     provider = RuntimeProvider(settings, live_authorized=True)
     if args.adapter == "pack-actor":
@@ -114,7 +122,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         pack = load_pack(args.pack)
-        adapter = build_adapter(args)
+        adapter = build_adapter(args, trials=len(args.scenario or pack.scenarios) * args.k)
         if not adapter.supports(pack.pack_id):
             raise ValueError(f"Adapter {adapter.adapter_id} does not drive pack {pack.pack_id}")
         referee = build_referee(args.referee, pack.pack_id)

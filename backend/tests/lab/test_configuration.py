@@ -79,6 +79,7 @@ def test_frozen_role_rates_match_admission_and_selected_model(mode):
         faultlab_output_dollars_per_million=2)
     if mode in ('legacy', 'both'):
         options.update(faultlab_lab_model='lab-model', faultlab_lab_pricing_model='lab-model',
+            faultlab_lab_pricing_verified=True,
             faultlab_lab_input_dollars_per_million=3, faultlab_lab_output_dollars_per_million=4)
     if mode in ('explicit', 'both'):
         options.update(wandb_explorer_model='reasoning-model', wandb_mechanic_model='actor-model',

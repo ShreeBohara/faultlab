@@ -219,8 +219,8 @@ def fixture_settings(path):
     return Settings(wandb_api_key='offline-fixture-no-provider', wandb_entity='offline-fixture',
         wandb_project='original-loop', wandb_model=MODEL, faultlab_artifact_dir=str(path),
         faultlab_control_token=CONTROL, faultlab_live_enabled=True,
-        faultlab_confirmed_entity='offline-fixture', faultlab_input_dollars_per_million=0,
-        faultlab_output_dollars_per_million=0, faultlab_pricing_model=MODEL,
+        faultlab_confirmed_entity='offline-fixture', faultlab_input_dollars_per_million=.55,
+        faultlab_output_dollars_per_million=1.65, faultlab_pricing_model=MODEL,
         faultlab_pricing_verified=True, faultlab_dollar_cap=100)
 
 

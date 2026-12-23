@@ -205,12 +205,20 @@ def client_spec(ref: ModelRef, settings) -> ProviderClientSpec:
     raise UnknownProviderError(f"Unknown provider '{ref.provider}'.")
 
 
+_THIS_MACHINE = ("localhost", "127.0.0.1", "::1")
+
+
 def _credential_safe_url(url: str) -> bool:
     """True for https anywhere, or plain http to this machine only (a local model server)."""
     parts = urlsplit(url)
     if parts.scheme == "https" and parts.hostname:
         return True
-    return parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1", "::1")
+    return parts.scheme == "http" and parts.hostname in _THIS_MACHINE
+
+
+def runs_on_this_machine(ref: ModelRef, settings) -> bool:
+    """True for a ``custom`` endpoint on this machine: the one place where a price of zero can be true."""
+    return ref.provider == "custom" and urlsplit(settings.faultlab_custom_base_url.strip()).hostname in _THIS_MACHINE
 
 
 def provider_secrets(settings) -> tuple[str, ...]:

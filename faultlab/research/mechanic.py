@@ -24,7 +24,7 @@ from typing import Any, Callable
 
 from pydantic import Field
 
-from faultlab.adapters.claude_agent import scrubbed_environment, shadow_rates
+from faultlab.adapters.claude_agent import scrubbed_environment, session_rates
 from faultlab.core import StrictModel, content_hash
 from faultlab.lab.rules import SUPPORTED_HOOKS, RuleError, check_policy, policy_digest, policy_from_json
 
@@ -173,7 +173,7 @@ class ClaudeCodeMechanic:
         if not model.strip():
             raise ValueError("The Mechanic needs a model id, e.g. claude-sonnet-5-5")
         self.model, self.cli_path, self.query, self.max_turns = model.strip(), cli_path, query, max_turns
-        self.rates = rates if rates is not None else shadow_rates(self.model)
+        self.rates = session_rates(self.model, rates)        # refused here, before any process, whoever builds this
         version = sdk_version
         if version is None:
             try:
@@ -255,7 +255,7 @@ class ClaudeCodeMechanic:
         proposal.input_tokens += input_tokens
         proposal.output_tokens += output
         if proposal.dollars is not None:
-            proposal.dollars = None if self.rates is None else proposal.dollars + (input_tokens * self.rates[0] + output * self.rates[1]) / 1000000
+            proposal.dollars += (input_tokens * self.rates[0] + output * self.rates[1]) / 1000000
 
     # -- one proposal slot --------------------------------------------------------------------------
 
