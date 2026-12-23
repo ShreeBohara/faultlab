@@ -4,7 +4,8 @@
 order and records the batch with its caps. ``Scheduler.next`` claims the next attempt for one
 worker, after checking that what the batch has measured plus what its open attempts reserve
 plus this attempt's own bound stays inside the batch caps. A plan without a dollar bound cannot
-run in a batch that has one: the bound is what admission reasons about.
+run in a batch that has one: the bound is what admission reasons about. A refusal always surfaces:
+``run_batch`` raises it, so a batch a cap cut short can never be read as one that finished.
 """
 
 from __future__ import annotations
@@ -22,6 +23,10 @@ Order = Literal["repetition_major", "plan_major"]
 
 class AdmissionRefused(FaultLabError):
     """Claiming the next attempt would exceed a batch cap; nothing was claimed."""
+
+    def __init__(self, reason: str, detail: str):
+        super().__init__(f"{reason}: {detail}")
+        self.reason, self.detail = reason, detail
 
 
 class Batch(StrictModel):
@@ -59,12 +64,39 @@ def schedule(store: TrialStore, plans: list[TrialPlan], *, name: str, caps: Caps
     return batch
 
 
+def batch_dollars(bound: float | None, trials: int) -> float | None:
+    """The batch cap under which every one of ``trials`` trials with this dollar bound can be admitted.
+
+    Added up one bound at a time, exactly as admission adds the measured costs: ``bound * trials`` can land a rounding
+    step lower (0.01 * 6) and would then refuse the last trial of a batch whose trials all count at their bound.
+    """
+    if bound is None:
+        return None
+    total = 0.0
+    for _ in range(trials):
+        total += bound
+    return total
+
+
+def not_run(store: TrialStore, batch_id: str, reason: str) -> list[dict]:
+    """Every planned trial of the batch that did not run, in order, with why: ``reason`` unless the attempt has its own.
+
+    A trial with no sealed envelope did not run, and neither did one the worker refused before a world existed: its
+    envelope records the refusal and says that no evidence is available.
+    """
+    ran = {envelope.attempt.attempt_id for envelope in store.envelopes(batch_id=batch_id)
+           if envelope.outcome.evidence_completeness != "unavailable"}
+    return [{"attempt_id": attempt.attempt_id, "scenario_id": store.plan(attempt.plan_hash).scenario_id, "lifecycle": attempt.lifecycle,
+             "reason": attempt.terminal_reason or reason} for attempt in store.attempts(batch_id=batch_id) if attempt.attempt_id not in ran]
+
+
 class Scheduler:
     def __init__(self, store: TrialStore, batch_id: str, *, worker_id: str):
         self.store, self.batch_id, self.worker_id = store, batch_id, worker_id
         self.batch = Batch.model_validate(store.batch(batch_id))
 
     def admissible(self, plan: TrialPlan) -> tuple[bool, str | None]:
+        """Whether the plan fits the batch caps now, and the reason when it does not."""
         caps = self.batch.caps
         spent = self.store.spent(batch_id=self.batch_id)
         if caps.dollars is not None:
@@ -89,25 +121,36 @@ class Scheduler:
             plan = self.store.plan(ready[0].plan_hash)
             ok, why = self.admissible(plan)
             if not ok:
-                raise AdmissionRefused(f"{why}: attempt {ready[0].attempt_id} of batch {self.batch_id}")
+                raise AdmissionRefused(why, self._numbers(why, plan))
             claimed = self.store.claim(self.worker_id, batch_id=self.batch_id)
             return plan, claimed
+
+    def _numbers(self, why: str, plan: TrialPlan) -> str:
+        """The sum admission refused, in the refused cap's own unit."""
+        spent, caps = self.store.spent(batch_id=self.batch_id), self.batch.caps
+        if why == "BATCH_DOLLAR_CAP":
+            return (f"${spent['measured']['dollars']:g} spent + ${spent['reserved']['dollars']:g} reserved + the next trial's bound "
+                    f"${plan.caps.dollars:g} exceeds the batch cap of ${caps.dollars:g}")
+        if why == "BATCH_MODEL_CALL_CAP":
+            return (f"{spent['measured']['model_calls']} model calls made + {spent['reserved']['model_calls']} reserved + the next trial's "
+                    f"bound {plan.caps.model_calls} exceeds the batch cap of {caps.model_calls}")
+        return "the batch has a cap and a trial in it declares no bound of that kind"
 
     def pending(self) -> int:
         return len(self.store.attempts(batch_id=self.batch_id, lifecycle="READY"))
 
 
-async def run_batch(store: TrialStore, batch_id: str, worker, adapter, *, stop_on_refusal: bool = True) -> list:
-    """Drive one worker through a batch until it is empty or admission refuses; returns the envelopes."""
+async def run_batch(store: TrialStore, batch_id: str, worker, adapter) -> list:
+    """Drive one worker through a batch until it is empty; returns the envelopes.
+
+    A cap that stops the batch raises ``AdmissionRefused``. The envelopes sealed before it are in the store, and
+    ``not_run`` lists the trials that never ran. The same holds when the task is asked to stop (Ctrl-C): the worker
+    seals the current trial and raises, and the attempts not yet claimed stay READY.
+    """
     scheduler = Scheduler(store, batch_id, worker_id=worker.worker_id)
     envelopes = []
     while True:
-        try:
-            item = scheduler.next()
-        except AdmissionRefused:
-            if stop_on_refusal:
-                break
-            raise
+        item = scheduler.next()
         if item is None:
             break
         plan, attempt = item
@@ -115,4 +158,4 @@ async def run_batch(store: TrialStore, batch_id: str, worker, adapter, *, stop_o
     return envelopes
 
 
-__all__ = ["AdmissionRefused", "Batch", "Order", "Scheduler", "run_batch", "schedule"]
+__all__ = ["AdmissionRefused", "Batch", "Order", "Scheduler", "batch_dollars", "not_run", "run_batch", "schedule"]

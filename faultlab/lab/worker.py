@@ -10,6 +10,9 @@ Scoring is pluggable and separate. A ``Referee`` turns a sealed draft into a tas
 findings; without one the execution stays ``PENDING_EVIDENCE`` (the verdict is missing, exactly
 as the legacy projection says of an unscored episode). The belief-versus-effect oracle fills the
 claim score for packs that have one. Nothing here weakens or re-implements a fixed check.
+
+A request to stop (Ctrl-C cancels the running task) seals the trial as ``STOPPED`` and is then raised
+again, so no caller's loop goes on to the next trial.
 """
 
 from __future__ import annotations
@@ -82,6 +85,16 @@ def kernel_digest() -> str:
     return tree_digest(Path(kernel_package.__file__).parent)
 
 
+def stop_requested() -> bool:
+    """Whether someone asked the running task to stop (Ctrl-C under ``asyncio.run``, or ``Task.cancel``).
+
+    Read from the task, not from a ``CancelledError``: an adapter that never awaits is not interrupted by one, an
+    adapter may swallow one, and one that leaks out of an adapter's own inner task is no request to stop. The wall
+    cap's own cancellation does not count: ``asyncio.timeout`` takes it back.
+    """
+    return asyncio.current_task().cancelling() > 0
+
+
 def default_oracles() -> dict:
     from faultlab.referee.oracle import bookings, orders
     return {orders.PACK_ID: orders.score, bookings.PACK_ID: bookings.score}
@@ -107,7 +120,16 @@ class TrialWorker:
         return KernelLimits(http_attempts=plan.caps.http_attempts or defaults.http_attempts, ticks=plan.caps.ticks or defaults.ticks)
 
     async def run(self, plan: TrialPlan, attempt: TrialAttempt, adapter: Adapter) -> TrialEnvelope:
-        """Execute one attempt of a plan and seal its envelope; every exit path leaves a sealed record."""
+        """Execute one attempt of a plan and seal its envelope; every exit path leaves a sealed record.
+
+        When the task was asked to stop, ``asyncio.CancelledError`` is raised after the envelope is in the store.
+        """
+        envelope = await self._run(plan, attempt, adapter)
+        if stop_requested():
+            raise asyncio.CancelledError(f"Stopped after trial {attempt.attempt_id} was sealed as {envelope.outcome.execution}")
+        return envelope
+
+    async def _run(self, plan: TrialPlan, attempt: TrialAttempt, adapter: Adapter) -> TrialEnvelope:
         digest = plan_hash(plan)
         if attempt.plan_hash != digest:
             raise ProtocolError("The attempt does not name this plan")
@@ -144,12 +166,13 @@ class TrialWorker:
         wall = plan.caps.wall_seconds if plan.caps.wall_seconds is not None else DEFAULT_WALL_SECONDS
         started = asyncio.get_running_loop().time()
         try:
-            async with asyncio.timeout(wall):
-                returned = await adapter.act(session)
-            if returned is not None and not session.report_submitted:
-                session.submit(returned)
-        except asyncio.CancelledError:
-            execution, reason = "STOPPED", "TASK_CANCELLED"
+            if not stop_requested():                    # asked while the trial was being claimed: the agent never acts
+                async with asyncio.timeout(wall):
+                    returned = await adapter.act(session)
+                if returned is not None and not session.report_submitted:
+                    session.submit(returned)
+        except asyncio.CancelledError as error:         # a stop (below), or the adapter's own inner task was cancelled
+            execution, reason = "INFRA_ERROR", f"ADAPTER_ERROR:{type(error).__name__}"
         except TimeoutError:
             reason = "WALL_CAP_REACHED"
         except CapExhausted as error:
@@ -161,6 +184,8 @@ class TrialWorker:
             reason = f"PROTOCOL_ERROR:{str(error)[:200]}"
         except Exception as error:                      # the adapter or its model failed: infrastructure, not the task
             execution, reason = "INFRA_ERROR", f"ADAPTER_ERROR:{type(error).__name__}"
+        if stop_requested():                            # whatever the adapter made of it, this trial was interrupted
+            execution, reason = "STOPPED", "TASK_CANCELLED"
         wall_seconds = asyncio.get_running_loop().time() - started
         session.close()
         attempt = self.store.put_attempt(attempt.model_copy(update={"lifecycle": "SETTLING"}))
