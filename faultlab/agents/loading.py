@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 from faultlab.agents.function_agent import FunctionAgent
 from faultlab.agents.own_files import Clash, FilesPythonFinds, OwnFiles
-from faultlab.agents.process import PathAgent, load_once
+from faultlab.agents.process import AgentNotReady, PathAgent, load_once
 from faultlab.core import FaultLabError
 from faultlab.lab.session import AgentError
 
@@ -50,6 +50,8 @@ def load_agent(agent: str | Callable, *, settings: dict | None = None, model: st
             answer = load_once(path, name)
         except AgentError as error:
             raise AgentLoadError(f"{path.name} could not be loaded: {error.message}") from None
+        except AgentNotReady as error:
+            raise AgentLoadError(f"{path.name} could not be loaded: {error}") from None
         if "loaded" not in answer:
             raise AgentLoadError(str(answer.get("refused")))
         return PathAgent(path, file_name=path.name, function_name=name, file_sha256=sha256(source).hexdigest(),

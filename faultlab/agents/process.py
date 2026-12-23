@@ -19,14 +19,20 @@ import subprocess
 import sys
 
 from faultlab.agents.briefs import BRIEFS
-from faultlab.agents.child import GRACE_SECONDS
+from faultlab.agents.child import GRACE_SECONDS, TRIAL
 from faultlab.agents.function_agent import FunctionAgent, _with_evidence_ids
 from faultlab.agents.own_files import Clash
 from faultlab.agents.task import POLL_SECONDS, Bridge, limits_for
+from faultlab.core import FaultLabError
 from faultlab.lab.session import AgentError, ProtocolError, TrialSession
 
+LOAD_SECONDS = 120.0            # the most the agent's file may take to load: a large library on a cold disk can take a minute
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 NO_MESSAGE = "the agent's process sent something that is not a message"
+
+
+class AgentNotReady(FaultLabError):
+    """The trial has ended before the agent could begin. That is no result of the agent."""
 
 
 class AgentProcess:
@@ -43,14 +49,22 @@ class AgentProcess:
             raise
         finally:
             theirs.close()
-        self._socket, self._writer = ours, None
-        self._start = {"path": sys.path, "argv": sys.argv, "file": str(file), "function": function}
+        self._socket, self._writer, self._said_last = ours, None, False
+        self._start = {"path": _texts(sys.path), "argv": _texts(sys.argv), "file": str(file), "function": function}
 
     async def load(self) -> dict:
         """The first answer: ``loaded`` with the hashes of the agent's helper files, or ``refused`` with the reason."""
         self._reader, self._writer = await asyncio.open_connection(sock=self._socket)
         await self.send(self._start)
-        return await self.receive()
+        try:
+            async with asyncio.timeout(LOAD_SECONDS):
+                try:
+                    await self.receive()
+                except AgentError as error:
+                    raise AgentNotReady(f"Python could not be started for the agent: {error.message}") from None
+                return await self.receive()
+        except TimeoutError:
+            raise AgentNotReady(f"it was not loaded within {LOAD_SECONDS:.0f} seconds") from None
 
     async def send(self, message: dict) -> None:
         body = json.dumps(message).encode()
@@ -84,6 +98,7 @@ class AgentProcess:
         message = json.loads(await self._reader.readexactly(size))
         if not isinstance(message, dict):
             raise ValueError("not a message")
+        self._said_last = not message.keys().isdisjoint(("report", "error", "refused"))
         return message
 
     async def _how(self) -> str:
@@ -101,16 +116,19 @@ class AgentProcess:
         while self._process.poll() is None and asyncio.get_running_loop().time() < end:
             await asyncio.sleep(0.01)
 
-    async def end(self, ask: bool) -> None:
-        """End it and all it has started, whatever interrupts this. ``ask``: it is still at work, so it is told to stop."""
+    async def end(self) -> None:
+        """End it and all it has started, whatever interrupts this. If it is still at work, it is told to stop first."""
         try:
-            if ask:
+            if not self._said_last:
                 self._signal(signal.SIGTERM)
             await self._exit(GRACE_SECONDS)
         finally:
-            self._signal(signal.SIGKILL)
+            self.kill()
             self._process.wait()
             self._writer.close() if self._writer is not None else self._socket.close()
+
+    def kill(self) -> None:
+        self._signal(signal.SIGKILL)
 
     def _signal(self, number: int) -> None:
         try:
@@ -119,16 +137,33 @@ class AgentProcess:
             pass
 
 
+def _tell(session: TrialSession, what: str) -> None:
+    """Starting and ending the process is not the agent's time. ``agent_starts`` and ``agent_ends`` come with package 3."""
+    getattr(session, what, lambda: None)()
+
+
+def _texts(entries: list) -> list[str]:
+    """Without what Python ignores as well: a ``Path`` on ``sys.path``, for example."""
+    return [entry for entry in entries if isinstance(entry, str)]
+
+
 def load_once(file: Path, function: str) -> dict:
     """Load the agent in a process that ends at once, to find out before the first trial whether it can be loaded."""
+    process = AgentProcess(file, function)
+
     async def load():
-        process = AgentProcess(file, function)
         try:
             return await process.load()
         finally:
-            await process.end(ask=True)
-    with ThreadPoolExecutor(1) as other_thread:        # the caller may be inside an event loop
+            await process.end()
+    other_thread = ThreadPoolExecutor(1)               # the caller may be inside an event loop
+    try:
         return other_thread.submit(asyncio.run, load()).result()
+    except BaseException:                              # also Ctrl-C: the thread ends as soon as the process has
+        process.kill()
+        raise
+    finally:
+        other_thread.shutdown(wait=False)
 
 
 class PathAgent(FunctionAgent):
@@ -144,7 +179,7 @@ class PathAgent(FunctionAgent):
             raise ProtocolError(f"No task text is written for {session.pack.pack_id}")
         session.expect_reported_usage()
         bridge = Bridge(session, brief, limits_for(session, brief), folders=self._folders)
-        process, at_work = AgentProcess(self._file, self._name), True
+        process, ready = AgentProcess(self._file, self._name), False
         try:
             loaded = await process.load()
             if "loaded" not in loaded:
@@ -152,17 +187,24 @@ class PathAgent(FunctionAgent):
             if loaded["loaded"] != {"": self.digest, **self.own_files}:
                 self._own._found = Clash("The files of the agent have changed since it was loaded. Start the program again.")
                 raise AgentError("WrongHelperFile", self._own._found.short)          # the worker looks at ``_found`` too
-            await process.send({"pack_id": brief.pack_id, "limits": bridge.limits,
+            ready = True
+            _tell(session, "agent_starts")
+            await process.send({"answers": TRIAL, "pack_id": brief.pack_id, "limits": bridge.limits,
                                 "intent": {key: session.intent[key] for key in ("task_text", *brief.details)}})
             report, problem = await self._answer(process, bridge)
-            at_work = False
+            _tell(session, "agent_ends")
+            bridge.close("The trial has ended")
+            session.submit(_with_evidence_ids(report, session) if brief.cites_evidence_ids else report, problem)
         except AgentError as error:
             session.agent_failed(error)
             raise
+        except asyncio.CancelledError:
+            if not ready:
+                raise AgentNotReady("The trial has ended before the agent was loaded") from None
+            raise
         finally:
             bridge.close("The trial has ended")
-            await process.end(ask=at_work)
-        session.submit(_with_evidence_ids(report, session) if brief.cites_evidence_ids else report, problem)
+            await process.end()
 
     @staticmethod
     async def _answer(process: AgentProcess, bridge: Bridge) -> tuple:
@@ -185,4 +227,4 @@ class PathAgent(FunctionAgent):
                 bridge.ended.result()
 
 
-__all__ = ["AgentProcess", "PathAgent", "load_once"]
+__all__ = ["AgentNotReady", "AgentProcess", "PathAgent", "load_once"]

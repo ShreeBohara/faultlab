@@ -4,6 +4,7 @@ It loads the agent as the lab's program would: the same import path, folder and 
 to the lab, so an agent that computes still notices when the lab is gone. The agent runs in the main thread.
 """
 
+import atexit
 import json
 import os
 import signal
@@ -14,6 +15,7 @@ import threading
 import time
 
 GRACE_SECONDS = 1.0             # between "please stop" and the end of the process and everything it started
+TRIAL = 0                       # the number under which the lab sends the trial; the calls of the agent count from 1
 
 
 class Line:
@@ -22,41 +24,62 @@ class Line:
     def __init__(self, fd: int):
         os.set_inheritable(fd, False)                  # a program that the agent starts must not keep it open
         self._socket = socket.socket(fileno=fd)
-        self._file, self._lock = self._socket.makefile("rb"), threading.Lock()
-        self._answers: dict = {}
-        self._process, self._number = os.getpid(), 0
+        self._lock, self._answers = threading.Lock(), {}
+        self._process, self._number, self._ending = os.getpid(), TRIAL, False
 
     def send(self, message: dict) -> None:
         body = json.dumps(message).encode()
         with self._lock:
-            self._socket.sendall(struct.pack(">I", len(body)) + body)
+            try:
+                self._socket.sendall(struct.pack(">I", len(body)) + body)
+            except OSError:                            # the lab is gone, and ``listen`` ends this process
+                pass
 
-    def receive(self) -> dict | None:
-        head = self._file.read(4)
-        return json.loads(self._file.read(struct.unpack(">I", head)[0])) if len(head) == 4 else None
+    def receive(self) -> dict:
+        return json.loads(self._read(struct.unpack(">I", self._read(4))[0]))
+
+    def _read(self, size: int) -> bytes:
+        data = bytearray()
+        while len(data) < size:
+            part = self._socket.recv(size - len(data))
+            if not part:
+                raise EOFError("the lab is gone")
+            data += part
+        return bytes(data)
 
     def listen(self) -> None:
-        """In its own thread: hand each answer to the call that waits for it. When the lab is gone, so is the agent."""
+        """In its own thread: hand each answer to the call that waits for it. When the lab is gone, so are the agent and all it
+        has started."""
         try:
-            while (message := self.receive()) is not None:
+            while True:
+                message = self.receive()
                 self._answers.pop(message["answers"]).set_result(message)
-        except (OSError, ValueError, KeyError):
-            pass
-        os.kill(os.getpid(), signal.SIGTERM)
+        except Exception:                              # whatever it is, no call would get an answer any more
+            self._ending = True
+        os.killpg(0, signal.SIGTERM)
         time.sleep(GRACE_SECONDS)
         os.killpg(0, signal.SIGKILL)
+
+    def wait_if_ending(self) -> None:
+        """Python ends the listening thread with itself, but then nobody would end what the agent has started."""
+        if self._ending and os.getpid() == self._process:
+            time.sleep(2 * GRACE_SECONDS)
+
+    def expect(self, number: int):
+        from concurrent.futures import Future
+        future = self._answers[number] = Future()
+        future.set_running_or_notify_cancel()          # an agent that gives up on a call cannot cancel the answer
+        return future
 
     # -- what a tool asks for ----------------------------------------------------------------------------
 
     def _ask(self, message: dict):
-        from concurrent.futures import Future
         if os.getpid() != self._process:
             raise RuntimeError("Tools work only in the process that runs the trial, not in one started from it")
-        future: Future = Future()
         with self._lock:
             self._number += 1
             message["number"] = self._number
-            self._answers[self._number] = future
+            future = self.expect(self._number)
         self.send(message)
         return future
 
@@ -87,18 +110,19 @@ class Line:
 
 def main() -> None:
     line = Line(int(sys.argv[1]))
-    start = line.receive()
-    sys.path[:], sys.argv[:] = start["path"], start["argv"]
+    start, trial = line.receive(), line.expect(TRIAL)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))             # so that ``finally`` and ``atexit`` of the agent run
+    atexit.register(line.wait_if_ending)                              # registered first, so it runs after the agent's own
+    threading.Thread(target=line.listen, name="faultlab-line", daemon=True).start()
+    sys.path[:], sys.argv[:] = start["path"], start["argv"]
     from faultlab.agents import loading
+    line.send({"python": "runs"})                      # what fails before this is the lab's failure, and after it the agent's
     try:
         function, files = loading.load_here(start["file"], start["function"])
     except loading.AgentLoadError as error:
         return line.send({"refused": str(error)})
     line.send({"loaded": files})
-    trial = line.receive()
-    if trial is not None:
-        run(line, function, trial, start["file"])
+    run(line, function, trial.result(), start["file"])
 
 
 def run(line: Line, function, trial: dict, file: str) -> None:
@@ -111,7 +135,6 @@ def run(line: Line, function, trial: dict, file: str) -> None:
     from faultlab.lab.session import recordable
     from faultlab.packs import load_pack
     line.brief, folders = BRIEFS[trial["pack_id"]], Folders(Path(file).parent)
-    threading.Thread(target=line.listen, name="faultlab-line", daemon=True).start()
 
     def done(result) -> None:
         report, problem = sealable(*recordable(result), folders, load_pack(trial["pack_id"]).report_model)
