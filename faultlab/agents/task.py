@@ -170,6 +170,16 @@ class Bridge:
         except RuntimeError:                           # the run is over
             pass
 
+    def earlier_work(self, names: list[str], number: int, asked_to_stop: int) -> None:
+        """From the agent's thread, before the agent starts: tasks of earlier trials that are still there."""
+        def record():
+            if self in self.open_trials:               # the agent may have finished already, but the trial is still open
+                self.session.earlier_work_running(names, number, asked_to_stop)
+        try:
+            self.loop.call_soon_threadsafe(record)
+        except RuntimeError:                           # the run is over
+            pass
+
     def _wait(self, work) -> Any:
         if threading.get_ident() == self.lab_thread and os.getpid() == self.process:
             work.close()

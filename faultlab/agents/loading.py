@@ -17,7 +17,7 @@ from types import ModuleType
 from typing import Any, Callable
 
 from faultlab.agents.function_agent import FunctionAgent
-from faultlab.agents.own_files import Clash, OwnFiles
+from faultlab.agents.own_files import Clash, FilesPythonFinds, OwnFiles
 from faultlab.core import FaultLabError
 
 _numbers = itertools.count(1)
@@ -33,8 +33,9 @@ def load_agent(agent: str | Callable, *, settings: dict | None = None, model: st
     ``settings`` is a small JSON object that becomes part of the agent's identity. It is required for a callable that carries
     values its file does not show, such as a closure or a ``functools.partial``. ``model`` names the model for the record.
 
-    The files beside the agent that its code imports belong to it (see ``own_files``). Two agents in one program whose files
-    clash, such as two different ``tools.py``, are refused: run them as two separate commands.
+    The helper files that its code imports belong to the agent: for a path the files beside it, for a function those that Python
+    finds, wherever they lie (see ``own_files``). Two agents in one program whose files clash, such as two different
+    ``tools.py``, are refused: run them as two separate commands.
     """
     settings = _settings(settings)
     if model is not None and (not isinstance(model, str) or not 1 <= len(model) <= 200):
@@ -42,25 +43,29 @@ def load_agent(agent: str | Callable, *, settings: dict | None = None, model: st
     if isinstance(agent, str):
         path, name = _split(agent)
         source = _read(path)
-        own = _own_files(path, source)
+        own = _checked(lambda: OwnFiles(path, source))
+        _checked(own.check)
         module = _execute(path, source, own, name)
         try:
             function = _find(module, name, path)
             _check(function, f"{path.name}:{name}")
+            _checked(own.look)
         except AgentLoadError:
             _undo(module, own)
             raise
         return FunctionAgent(function, file_name=path.name, function_name=name, file_sha256=sha256(source).hexdigest(),
-                             own_files=own.digests, settings=settings, model=model)
+                             own=own, settings=settings, model=model)
     if not callable(agent):
         raise AgentLoadError(f'Give a function, or a string such as "my_agent.py:agent", not a {type(agent).__name__}')
     _check(agent, getattr(agent, "__qualname__", type(agent).__name__))
     path, name = _origin(agent, settings)
     source, home = _read(path), sys.modules.get(getattr(agent, "__module__", None) or "")
-    own = _own_files(path, source, getattr(home, "__package__", None) or "")
+    own = _checked(lambda: FilesPythonFinds(path, source, getattr(home, "__package__", None) or ""))
+    _checked(own.check)
+    _checked(own.look)
     own.remember()
     return FunctionAgent(agent, file_name=path.name, function_name=name, file_sha256=sha256(source).hexdigest(),
-                         own_files=own.digests, settings=settings, model=model)
+                         own=own, settings=settings, model=model)
 
 
 # -- a file and a function's name ------------------------------------------------------------------------------------
@@ -110,11 +115,9 @@ def _undo(module: ModuleType, own: OwnFiles) -> None:
     own.forget()
 
 
-def _own_files(path: Path, source: bytes, package: str = "") -> OwnFiles:
+def _checked(step: Callable[[], Any]) -> Any:
     try:
-        own = OwnFiles(path, source, package)
-        own.check()
-        return own
+        return step()
     except Clash as error:
         raise AgentLoadError(str(error)) from None
     except OSError as error:

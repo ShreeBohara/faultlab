@@ -18,7 +18,7 @@ CLOSING_SECONDS = 5.0           # how long a runner that ends waits for the task
 STUCK = "an earlier trial of this agent was still running"
 STOPPED = "an earlier trial stopped the agent's event loop"
 OVERLAP = "another trial of this agent was running at the same time"
-TASKS_STOPPED = "an earlier trial of this agent was cut off, and the tasks it had started were stopped"
+ASKED_TO_STOP = "an earlier trial of this agent was cut off, and the tasks it had left running were asked to stop"
 
 
 class Job:
@@ -169,4 +169,4 @@ class Runners:
             self._kept.retire()
 
 
-__all__ = ["Job", "Runner", "Runners", "TASKS_STOPPED"]
+__all__ = ["ASKED_TO_STOP", "Job", "Runner", "Runners"]

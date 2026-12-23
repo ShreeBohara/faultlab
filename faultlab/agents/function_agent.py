@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import inspect
 from pathlib import Path
@@ -12,30 +13,32 @@ import weakref
 
 from faultlab.adapters.base import AdapterSpec, BaseAdapter
 from faultlab.agents.briefs import BRIEFS
-from faultlab.agents.runner import TASKS_STOPPED, Job, Runner, Runners
+from faultlab.agents.own_files import Clash, OwnFiles
+from faultlab.agents.runner import ASKED_TO_STOP, Job, Runner, Runners
 from faultlab.agents.task import MAX_REFUSED_CALLS, STALE_TOOL, TRIAL, Bridge, Task, TrialOver, agent_error, limits_for
 from faultlab.core import content_hash, tree_digest
 from faultlab.lab.session import AgentError, ProtocolError, TrialSession, recordable
 
 MODEL_NOT_DECLARED = "not declared"
-SWEEP_SECONDS, ASK_AGAIN_SECONDS = 0.1, 5.0         # after a cut-off: how often to look for its tasks, and to ask one again
+SWEEP_SECONDS, ASK_AGAIN_SECONDS = 0.1, 5.0         # after a trial that did not return: how often to look for its tasks, and to ask one again
 _LABEL = re.compile(r"obs-([1-9][0-9]{0,3})\Z")
 
 
 class FunctionAgent(BaseAdapter):
     """Build one with ``faultlab.agents.load_agent``.
 
-    Its identity covers the agent's own file (the version and the digest), the files beside it that its code imports, the
+    Its identity covers the agent's own file (the version and the digest), the helper files that its code imports, the
     function, the settings given for it, the texts it is shown and this bridge. It does not cover installed packages,
     environment variables, files the code only opens (such as a prompt in a text file), modules whose name is put together
     while the agent runs, or the model behind an API. Name what matters of these in ``settings``.
     """
 
-    def __init__(self, function: Callable, *, file_name: str, function_name: str, file_sha256: str, own_files: dict[str, str] | None = None,
+    def __init__(self, function: Callable, *, file_name: str, function_name: str, file_sha256: str, own: OwnFiles | None = None,
                  settings: dict | None = None, model: str | None = None):
         self.function, self._digest, self._runners = function, file_sha256, Runners()
         self._open: set[Bridge] = set()                # the trials of this agent that are running now
-        self.own_files = dict(own_files or {})         # each file beside the agent's that its code imports, and its sha256
+        self._own = own
+        self.own_files = own.digests if own else {}    # each helper file that the agent's code imports, and its sha256
         weakref.finalize(self, self._runners.close).atexit = False
         identity = {"file_sha256": file_sha256, "own_files": self.own_files, "function": function_name, "settings": settings or {},
                     "bridge": tree_digest(Path(__file__).parent), "max_refused_calls": MAX_REFUSED_CALLS}
@@ -54,6 +57,7 @@ class FunctionAgent(BaseAdapter):
         if brief is None:
             raise ProtocolError(f"No task text is written for {session.pack.pack_id}")
         session.expect_reported_usage()
+        self._check_files(session, ran=False)          # before anything is spent on a trial that could not count
         limits = limits_for(session, brief)
         bridge = Bridge(session, brief, limits, self._open)
         run = _Run(self.function, Task(brief, session.intent, limits, bridge), bridge)
@@ -61,19 +65,36 @@ class FunctionAgent(BaseAdapter):
         self._open.add(bridge)
         try:
             for note in await self._runners.start(job, (session.caps.wall_seconds or 60) / 10):
-                session.earlier_tasks_stopped(note) if note == TASKS_STOPPED else session.runner_replaced(note)
+                session.earlier_tasks_asked_to_stop(note) if note == ASKED_TO_STOP else session.runner_replaced(note)
             report, problem = await bridge.ended
             cut_off = False
         except AgentError as error:
             cut_off = bridge.used_old_tool
             session.agent_failed(error)
+            with contextlib.suppress(Clash):           # this trial does not count anyway; the next one will say it
+                if self._own is not None:
+                    self._own.look()
+            raise
+        except (asyncio.CancelledError, Exception):    # the lab ended it; a stop stays a stop, whatever is raised here
+            self._check_files(session)
             raise
         finally:
             self._open.discard(bridge)
             bridge.close("The trial has ended")
-            run.stop(cut_off)
+            run.stop(everything=cut_off)
             self._runners.finished(job, cut_off)
+        self._check_files(session)
         session.submit(_with_evidence_ids(report, session) if brief.cites_evidence_ids else report, problem)
+
+    def _check_files(self, session: TrialSession, ran: bool = True) -> None:
+        """A trial in which the agent may have run another agent's helper is not a result of this agent. It ends like a crash."""
+        try:
+            if self._own is not None:
+                self._own.look(ran)
+        except Clash as clash:
+            error = AgentError("WrongHelperFile", clash.short)
+            session.agent_failed(error)
+            raise error from None
 
 
 class _Run:
@@ -89,33 +110,37 @@ class _Run:
         self._asked: dict[asyncio.Task, float] = {}    # when each task of a trial that was cut off was last asked to stop
         self._next_sweep: asyncio.TimerHandle | None = None
 
-    def stop(self, cut_off: bool) -> None:
+    def stop(self, everything: bool) -> None:
         """Ask an async agent to stop. A plain function cannot be asked; its next tool call raises ``TrialOver``.
 
-        When the agent ended by itself, tasks it left on the loop may belong to a client it keeps, so they run on; the ``Bridge``
-        refuses whatever they try in a trial that is not theirs. When the lab cut the trial off, they must not go on using a
-        model unseen, so every task started in this trial is stopped too. Those of earlier trials are not touched.
+        When the agent ended by itself, also with an error, tasks it left on the loop may belong to a client it keeps, so they
+        run on; the ``Bridge`` refuses whatever they try in a trial that is not theirs, and the next trials say that they are
+        there. When the lab cut the trial off, ``everything`` started in this trial is asked to stop: it must not go on using a
+        model unseen. Tasks of earlier trials are not touched.
         """
         if self.agent_loop is not None and self.agent_task is not None:
             try:
-                self.agent_loop.call_soon_threadsafe(self._cut_off if cut_off else self.agent_task.cancel)
+                self.agent_loop.call_soon_threadsafe(self._stop_all if everything else self.agent_task.cancel)
             except RuntimeError:                       # its loop has closed: it is already done
                 pass
 
-    def _cut_off(self) -> None:
+    def _stop_all(self) -> None:
         """On the agent's loop: first the agent, which stops what it waits for itself; then whatever is still there."""
         self._asked[self.agent_task] = self.agent_loop.time()
-        self.agent_task.cancel()
-        self.agent_task.add_done_callback(lambda _: self._sweep())
         self._next_sweep = self.agent_loop.call_later(SWEEP_SECONDS * 5, self._sweep)          # the agent may not listen
+        if self.agent_task.done():
+            self._sweep()
+        else:
+            self.agent_task.cancel()
+            self.agent_task.add_done_callback(lambda _: self._sweep())
 
     def _sweep(self) -> None:
-        """Stop this trial's tasks, and look again until none is left: one may start others, or not listen the first time."""
+        """Ask this trial's tasks to stop, and look again until none is left: one may start others, or not listen at first."""
         self._next_sweep.cancel()
         now = self.agent_loop.time()
         left = [task for task in asyncio.all_tasks(self.agent_loop) if task.get_context().get(TRIAL) is self.bridge]
         if any(task is not self.agent_task for task in left):
-            self.runner.note(TASKS_STOPPED)
+            self.runner.note(ASKED_TO_STOP)
         self._asked = {task: self._asked.get(task, float("-inf")) for task in left}
         for task, asked in self._asked.items():
             if now - asked > ASK_AGAIN_SECONDS:        # not at every look, so that a task can clean up
@@ -135,6 +160,7 @@ class _Run:
 
     def work(self, runner: Runner) -> None:
         self.runner = runner
+        self._name_earlier_work(runner.loop)
         try:
             result = self.context.run(self.function, self.task)     # no loop is running here: a plain function may start its own
             if inspect.isawaitable(result):
@@ -146,6 +172,20 @@ class _Run:
         except BaseException as error:                 # also SystemExit and the like: this thread is the agent's alone
             runner.broken = self.agent_task is not None and not self.agent_task.done()
             self.bridge.finish(None, self._failure(error))
+
+    def _name_earlier_work(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Say in this trial's record which tasks of earlier trials are still running. The loop itself is not running here."""
+        def left():
+            return [task for task in asyncio.all_tasks(loop) if task.get_context().get(TRIAL) not in (None, self.bridge)]
+        ending = [task for task in left() if task.cancelling()]
+        if ending:                                     # most end at once when they are asked to
+            try:
+                loop.run_until_complete(asyncio.wait(ending, timeout=SWEEP_SECONDS))
+            except BaseException:                      # one of them stopped the loop, or raised SystemExit
+                pass
+        if tasks := left():
+            names = sorted({getattr(task.get_coro(), "__qualname__", type(task.get_coro()).__name__) for task in tasks})
+            self.bridge.earlier_work(names, len(tasks), sum(task.cancelling() > 0 for task in tasks))
 
     async def _await(self, awaitable) -> None:
         if self.bridge.over is not None:

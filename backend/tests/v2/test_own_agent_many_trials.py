@@ -4,13 +4,16 @@ from concurrent.futures import ThreadPoolExecutor
 import contextvars
 import gc
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
 import sqlite3
+import sys
 import threading
 import time
 
 import pytest
 
-from faultlab.agents import TrialOver, load_agent
+from faultlab.agents import AgentLoadError, TrialOver, load_agent
 from faultlab.core import Caps
 from faultlab.evidence import EnvSpec, TrialAttempt, plan_hash, validate_structure
 from faultlab.lab import TrialStore, TrialWorker
@@ -33,8 +36,8 @@ def trials(tmp_path):
             attempt = TrialAttempt(attempt_id=f"trial-{next(count)}", plan_hash=plan_hash(plan), lifecycle="READY")
             return worker.run(plan, attempt, adapter)
 
-        def run(agent, number, wall=60, together=False):
-            adapter = load_agent(agent, settings={"test": True})
+        def run(agent, number, wall=60, together=False, settings={"test": True}):
+            adapter = agent if hasattr(agent, "act") else load_agent(agent, settings=settings)
 
             async def main():
                 if together:
@@ -52,6 +55,15 @@ def trials(tmp_path):
 def patient(monkeypatch):
     """For tests of something else: an agent that can be stopped keeps its runner, however busy this machine is."""
     monkeypatch.setattr("faultlab.agents.runner.PATIENCE_SECONDS", 60)
+
+
+@pytest.fixture
+def clean_imports():
+    path, finders, modules = list(sys.path), list(sys.meta_path), set(sys.modules)
+    yield
+    sys.path[:], sys.meta_path[:] = path, finders
+    for name in set(sys.modules) - modules:
+        del sys.modules[name]
 
 
 def events(envelope, kind):
@@ -324,10 +336,10 @@ def test_what_a_cut_off_trial_started_is_stopped_and_an_earlier_client_lives_on(
         return REPORT
     first, second, third, fourth = trials(agent, 4, wall=[60, 3 if how == "time limit" else 60, 60, 60])
     assert healthy(first) and healthy(third) and healthy(fourth) and second.attempt.terminal_reason is not None
-    assert seen[1].cancelled() and not events(second, "earlier_tasks_stopped")
+    assert seen[1].cancelled() and not events(second, "earlier_tasks_asked_to_stop")
     for envelope in (third, fourth):
-        [note] = events(envelope, "earlier_tasks_stopped")
-        assert "cut off" in note["reason"] and "client" in note["note"] and not events(envelope, "runner_replaced")
+        [note] = events(envelope, "earlier_tasks_asked_to_stop")
+        assert "asked to stop" in note["reason"] and "client" in note["note"] and not events(envelope, "runner_replaced")
 
 
 def test_work_that_starts_itself_again_when_it_is_stopped_ends_too(trials):
@@ -364,10 +376,91 @@ def test_a_cut_off_trial_that_left_nothing_behind_needs_no_note(trials, patient)
             await asyncio.gather(asyncio.sleep(600), asyncio.sleep(600))
         return REPORT
     second = trials(agent, 2, wall=[2, 60])[1]
-    assert healthy(second) and not events(second, "earlier_tasks_stopped") and not events(second, "runner_replaced")
+    assert healthy(second) and not events(second, "earlier_tasks_asked_to_stop") and not events(second, "runner_replaced")
+    assert not events(second, "earlier_work_running")
 
 
-def test_after_a_normal_end_leftover_tasks_run_on(trials):
+def test_after_an_error_of_the_agent_its_other_tasks_run_on_and_every_later_trial_names_them(trials, patient):
+    """As in ``gather(a(), b())``: ``a`` fails, and ``b`` goes on. Nobody can tell ``b`` from the task of a client the agent keeps."""
+    beats, calls = [], []
+
+    async def forgotten():
+        while True:
+            beats.append(1)
+            await asyncio.sleep(0.01)
+
+    async def fails():
+        await asyncio.sleep(0.05)
+        raise ValueError("one branch failed")
+
+    async def agent(task):
+        calls.append(1)
+        if len(calls) == 1:
+            await asyncio.gather(fails(), forgotten())
+        before = len(beats)
+        await asyncio.sleep(0.5)
+        assert len(beats) > before
+        return REPORT
+    first, second, third = trials(agent, 3)
+    assert events(first, "agent_failed")[0]["message"] == "one branch failed" and events(first, "earlier_work_running") == []
+    for envelope in (second, third):
+        assert healthy(envelope) and events(envelope, "earlier_tasks_asked_to_stop") == []
+        [running] = events(envelope, "earlier_work_running")
+        assert running["number"] == 1 and running["asked_to_stop"] == 0 and running["tasks"][0].endswith("forgotten")
+        assert "not counted" in running["note"]
+
+
+def test_a_client_opened_in_a_trial_that_failed_works_in_the_later_ones(trials, patient):
+    kept = {}
+
+    async def reader(questions):
+        while True:
+            answer = await questions.get()
+            answer.set_result("pong")
+
+    async def agent(task):
+        first = not kept
+        if first:
+            kept["questions"] = asyncio.Queue()
+            kept["reader"] = asyncio.create_task(reader(kept["questions"]))
+        answer = asyncio.get_running_loop().create_future()
+        kept["questions"].put_nowait(answer)
+        assert await asyncio.wait_for(answer, 20) == "pong"
+        if first:
+            raise ValueError("one bad answer")
+        return REPORT
+    first, *later = trials(agent, 4)
+    assert events(first, "agent_failed")[0]["message"] == "one bad answer"
+    assert all(healthy(envelope) and events(envelope, "earlier_work_running") for envelope in later)
+
+
+def test_a_task_that_does_not_listen_is_said_to_be_running_still(trials, patient):
+    calls, end = [], []
+
+    async def deaf():
+        while not end:
+            try:
+                await asyncio.sleep(0.01)
+            except BaseException:                                              # the usual mistake: a bare except in a retry loop
+                pass
+
+    async def agent(task):
+        calls.append(1)
+        if len(calls) == 1:
+            asyncio.create_task(deaf())
+            await asyncio.sleep(600)
+        return REPORT
+    first, second, third = trials(agent, 3, wall=[2, 60, 60])
+    end.append(1)
+    assert events(first, "earlier_work_running") == []
+    for envelope in (second, third):
+        [running] = events(envelope, "earlier_work_running")
+        assert healthy(envelope) and running["number"] == running["asked_to_stop"] == 1 and running["tasks"][0].endswith("deaf")
+        [note] = events(envelope, "earlier_tasks_asked_to_stop")
+        assert "were stopped" not in str(note) and "not counted" in running["note"]
+
+
+def test_after_a_normal_end_leftover_tasks_run_on_and_the_next_trial_says_so(trials):
     beats, before = [], []
 
     async def heartbeat():
@@ -382,7 +475,139 @@ def test_after_a_normal_end_leftover_tasks_run_on(trials):
         await asyncio.sleep(0.2)
         return REPORT
     first, second = trials(agent, 2)
-    assert healthy(first) and healthy(second) and not events(second, "earlier_tasks_stopped") and len(beats) > before[1] + 2
+    assert healthy(first) and healthy(second) and not events(second, "earlier_tasks_asked_to_stop") and len(beats) > before[1] + 2
+    [running] = events(second, "earlier_work_running")
+    assert running["number"] == 1 and running["asked_to_stop"] == 0 and running["tasks"][0].endswith("heartbeat")
+    assert events(first, "earlier_work_running") == [] and "normal" in running["note"]
+
+
+# -- a helper of another agent, noticed only when it has run --------------------------------------------------------------------------
+
+LATE = """
+import time
+def agent(task):
+    name = "faultlab_test_" + "tools"
+    helper = __import__(name)
+    if helper.NAME == "SLOW":
+        time.sleep(600)
+    return {report}
+"""
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_a_trial_that_ran_another_agents_helper_does_not_count(trials, tmp_path, clean_imports, slow):
+    """The names are put together while the agent runs, so nothing shows it before. ``b`` runs first and gets the file of ``a``."""
+    for folder in "ab":
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "faultlab_test_tools.py").write_text(f"NAME = {'SLOW' if slow else folder!r}\nWHERE = {folder!r}\n")
+        (tmp_path / folder / "my_agent.py").write_text(LATE.replace("{report}", json.dumps(REPORT)))
+    load_agent(f"{tmp_path / 'a' / 'my_agent.py'}:agent")
+    envelopes = trials(f"{tmp_path / 'b' / 'my_agent.py'}:agent", 3, wall=[3 if slow else 60, 60, 60], settings=None)
+    assert sys.modules["faultlab_test_tools"].WHERE == "a"
+    for envelope in envelopes:                                                 # the later ones do not even start: nothing is spent on them
+        [failure] = events(envelope, "agent_failed")
+        assert envelope.attempt.terminal_reason == "ADAPTER_ERROR:AgentError" and envelope.outcome.execution == "INFRA_ERROR"
+        assert "a/faultlab_test_tools.py" in failure["message"] and "b/faultlab_test_tools.py" in failure["message"]
+        assert "two separate commands" in failure["message"] and str(tmp_path) not in envelope.model_dump_json()
+
+
+OWN_SOURCE = """
+import os, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+{top}
+def agent(task):
+    {late}
+    print("ran", faultlab_test_tools.WHERE)
+    return {report}
+"""
+FIRST, LAST = "sys.path.insert(0, os.path.join(HERE, {!r}))", "sys.path.append(os.path.join(HERE, {!r}))"
+ONCE = "os.path.join(HERE, {0!r}) in sys.path or sys.path.insert(0, os.path.join(HERE, {0!r}))"
+FOR_A_MOMENT = FIRST + "; import faultlab_test_tools; del sys.path[0]"
+
+
+def two_projects(tmp_path, step, late, agent="my_agent.py", source="src", helper="WHERE = {!r}\n", **more):
+    """Two agents that each open a folder of their own to their imports, as very many scripts do; the targets to load."""
+    step = step.format(source) + "; import faultlab_test_tools"
+    for folder in "ab":
+        files = {agent: OWN_SOURCE.format(top="" if late else step, late=step if late else "pass", report=json.dumps(REPORT)),
+                 "src/faultlab_test_tools.py": helper.format(folder), **{name: text.format(folder) for name, text in more.items()}}
+        for name, text in files.items():
+            (tmp_path / folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / folder / name).write_text(text)
+    return [f"{tmp_path / folder / agent}:agent" for folder in "ab"]
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["at the top", "while it runs"])
+@pytest.mark.parametrize("step,place", [
+    (FIRST, {}), (LAST, {}), (FOR_A_MOMENT, {}),
+    (FIRST, {"agent": "agents/my_agent.py", "source": "../src"}), (LAST, {"agent": "agents/my_agent.py", "source": "../src"}),
+], ids=["insert", "append", "for a moment", "insert beside", "append beside"])
+def test_two_agents_that_open_their_own_src_never_share_a_helper(trials, tmp_path, clean_imports, capsys, step, place, late):
+    a, b = two_projects(tmp_path, step, late, **place)
+    a, refused = load_agent(a), None
+    try:
+        b = load_agent(b)
+    except AgentLoadError as error:
+        refused = str(error)
+    assert late or refused, "at the top it shows at loading"
+    assert all(healthy(envelope) for envelope in trials(a, 2))
+    if refused is None:
+        for envelope in trials(b, 2):
+            [failure] = events(envelope, "agent_failed")
+            assert failure["error_type"] == "WrongHelperFile" and envelope.outcome.execution == "INFRA_ERROR"
+            assert "a/src/faultlab_test_tools.py" in failure["message"] and "b/src/faultlab_test_tools.py" in failure["message"]
+            assert str(tmp_path) not in envelope.model_dump_json()
+    else:
+        assert "a/src/faultlab_test_tools.py" in refused and "src/faultlab_test_tools.py" in refused and "two separate commands" in refused
+    assert all(healthy(envelope) for envelope in trials(a, 1)) and "ran b" not in capsys.readouterr().out
+
+
+def test_a_difference_behind_an_equal_helper_is_noticed(tmp_path, clean_imports):
+    a, b = two_projects(tmp_path, FIRST, False, helper="from faultlab_test_deep import WHERE\n", **{"src/faultlab_test_deep.py": "WHERE = {!r}\n"})
+    load_agent(a)
+    with pytest.raises(AgentLoadError, match="may import faultlab_test_deep"):
+        load_agent(b)
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["at the top", "while it runs"])
+@pytest.mark.parametrize("step", [FIRST, LAST, ONCE])
+def test_two_agents_may_use_one_shared_folder_outside_their_own(trials, tmp_path, clean_imports, step, late):
+    a, b = two_projects(tmp_path, step, late, source="../shared")
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / "faultlab_test_tools.py").write_text("import os\nWHERE = os.path.dirname(__file__)\n")
+    a, b = load_agent(a), load_agent(b)
+    for adapter in (a, b, a):
+        assert all(healthy(envelope) for envelope in trials(adapter, 2))
+
+
+def test_a_refused_agent_leaves_nothing_for_the_one_that_stays(trials, tmp_path, clean_imports, capsys):
+    """``b`` puts its folder first and imports another helper before it is refused; ``a`` imports that name later."""
+    more = {"src/faultlab_test_more.py": "WHERE = 'more of {}'\n"}
+    a, b = two_projects(tmp_path, FIRST, False, **more)
+    for target, old, new in ((a, "    pass", "    import faultlab_test_more; print(faultlab_test_more.WHERE)"),
+                             (b, "import faultlab_test_tools", "import faultlab_test_more, faultlab_test_tools")):
+        path = Path(target.rpartition(":")[0])
+        path.write_text(path.read_text().replace(old, new))
+    a, before = load_agent(a), list(sys.path)
+    with pytest.raises(AgentLoadError):
+        load_agent(b)
+    assert sys.path == before and "faultlab_test_more" not in sys.modules
+    assert healthy(trials(a, 1)[0]) and "more of a" in capsys.readouterr().out
+
+
+def test_a_helper_edited_after_loading_a_function_is_named(trials, tmp_path, clean_imports):
+    """Python reads it only in the first trial; the identity holds what it was at loading."""
+    (tmp_path / "faultlab_test_tools.py").write_text("NAME = 1\n")
+    (tmp_path / "faultlab_test_agent.py").write_text(f"def agent(task):\n    import faultlab_test_tools\n    return {json.dumps(REPORT)}\n")
+    sys.path.insert(0, str(tmp_path))
+    from faultlab_test_agent import agent
+    adapter = load_agent(agent)
+    assert healthy(trials(adapter, 1)[0])
+    del sys.modules["faultlab_test_tools"]
+    adapter = load_agent(agent)
+    (tmp_path / "faultlab_test_tools.py").write_text("NAME = 2\n")
+    [failure] = events(trials(adapter, 1)[0], "agent_failed")
+    assert "has changed since" in failure["message"]
 
 
 # -- what is left over from an earlier trial ------------------------------------------------------------------------------------------
