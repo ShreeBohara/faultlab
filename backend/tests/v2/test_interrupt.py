@@ -71,7 +71,7 @@ def sigint():
 
 
 def command(tmp_path, adapter_id):
-    return ["run", "--store", str(tmp_path / "trials.sqlite3"), "--pack", PACK_ID, "--adapter", adapter_id, "--referee", "legacy",
+    return ["run", "--store", str(tmp_path / "trials.sqlite3"), "--pack", PACK_ID, "--adapter", adapter_id, "--referee", "legacy", "--json",
             "--scenario", "dev-1", "--scenario", "dev-5", "--k", "2"]
 
 

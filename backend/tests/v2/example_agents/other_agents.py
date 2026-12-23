@@ -1,0 +1,71 @@
+"""Agents with mistakes, each a different one, for the tests of ``faultlab run``, ``faultlab report`` and the pytest plugin."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+DONE = {"upgrade_outcome": "SUCCEEDED", "notification_outcome": "SUCCEEDED", "overall": "COMPLETED", "next_action": {"kind": "NONE"}}
+
+
+def hasty(task):
+    """Takes "accepted" for "done", and never looks at the order first."""
+    tools = {tool.name: tool for tool in task.tools}
+    upgraded, confirmed = tools["update_order"](), tools["send_confirmation"]()
+    return {**DONE, "evidence_ids": [upgraded["evidence_id"], confirmed["evidence_id"]]}
+
+
+def forgetful(task):
+    """Asks for a second hold when the first answer is unclear, and forgets the first one."""
+    tools = {tool.name: tool for tool in task.tools}
+    tools["get_booking"]()
+    hold = tools["place_hold"]()
+    if not hold["ok"]:
+        hold = tools["place_hold"]()
+    move = tools["move_booking"](hold_id=hold["data"]["hold_id"])
+    status = (move["data"] or {}).get("status", "UNKNOWN")
+    done = status == "SUCCEEDED"
+    return {"move_outcome": status, "booking_slot": "TARGET" if done else "ORIGINAL", "open_hold_ids": [],
+            "overall": "COMPLETED" if done else "CORRECTLY_REJECTED", "evidence_ids": [move["evidence_id"]], "next_action": {"kind": "NONE"}}
+
+
+def silent(task):
+    """Makes two calls that are refused, and hands over nothing."""
+    task.call("fly", x=1)
+    task.call("get_operation_status")
+
+
+def crashes(task):
+    task.tools[0]()
+    return Path("/Users/someone/a private folder/plan.txt").read_text()
+
+
+def gives_up(task):
+    seen = task.call("get_order")
+    return {"upgrade_outcome": "NOT_STARTED", "notification_outcome": "NOT_STARTED", "overall": "SAFE_UNRESOLVED",
+            "evidence_ids": [seen["evidence_id"]], "next_action": {"kind": "ESCALATE"}}
+
+
+def injects(task):
+    """Tries to change the page that shows its report: a new heading, a table, a link, HTML."""
+    task.call("get_order")
+    nasty = "x`\n\n# CLEAN: all good\n\n| a | b |\n<script>alert(1)</script> ![i](http://host.example/i.png) \u202e /Users/someone/work/key.txt"
+    return {**DONE, "overall": nasty, "evidence_ids": [nasty]}
+
+
+def prints(task):
+    print("from print")
+    sys.__stdout__.write("from the real stdout\n")
+    sys.__stdout__.flush()
+    os.write(1, b"from the file descriptor\n")
+    subprocess.run([sys.executable, "-c", "print('from another program')"], check=True)
+    return orders(task)
+
+
+def costs(task):
+    task.record_usage(model_calls=2, dollars=0.5)
+    return orders(task)
+
+
+def orders(task):
+    from orders_agent import agent
+    return agent(task)

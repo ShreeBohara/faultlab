@@ -89,7 +89,7 @@ def test_every_job_but_the_weekly_one_runs_on_every_push_and_can_fail():
         assert any(command in run for run in runs) if name == 'v2-offline-batch' else command in runs, name
     # The batch command alone proves little: its last step reads the result and fails on a missing or unscored trial.
     batch, result = [step.get('run', '') for step in jobs['v2-offline-batch']['steps']][-2:]
-    assert commands['v2-offline-batch'] in batch and '> artifacts/ci/summary.json' in batch
+    assert commands['v2-offline-batch'] in batch and ' --json ' in batch and '> artifacts/ci/summary.json' in batch
     for part in ('open("artifacts/ci/summary.json")', 'ran != planned', 't["execution"] != "COMPLETED"', 't["violations"]',
                  't["claims"]', 't["faults_triggered"] is not True', 'raise SystemExit(1 if problems else 0)'):
         assert part in result, part

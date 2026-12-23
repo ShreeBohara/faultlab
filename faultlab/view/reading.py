@@ -116,6 +116,14 @@ def read_store(path, batch_id: str | None = None) -> Records:
     return Records(chosen, [known_id for known_id in known if chosen and known_id != chosen["batch_id"]], attempts, plans, envelopes)
 
 
+def records_of(store, batch_id: str) -> Records:
+    """The same records from a ``TrialStore`` that is open, for a run that has just ended."""
+    attempts = [attempt.model_dump(mode="json") for attempt in store.attempts(batch_id=batch_id)]
+    plans = {name: store.plan(name).model_dump(mode="json") for name in {attempt["plan_hash"] for attempt in attempts}}
+    envelopes = {envelope.attempt.attempt_id: envelope.model_dump(mode="json") for envelope in store.envelopes(batch_id=batch_id)}
+    return Records(store.batch(batch_id), [], attempts, plans, envelopes)
+
+
 def _sealed(envelope: dict, recorded: str, path: Path) -> dict:
     body = {key: value for key, value in envelope.items() if key != "digest"}
     if not content_hash(body) == envelope.get("digest") == recorded:
@@ -167,4 +175,4 @@ def quote(value, limit: int = 200) -> str:
     return f"`{text if len(text) <= limit else text[:limit - 1] + '…'}`" if text else "(empty)"
 
 
-__all__ = ["NotAStore", "Records", "quote", "read_store", "short_paths", "store_problem"]
+__all__ = ["NotAStore", "Records", "quote", "read_store", "records_of", "short_paths", "store_problem"]
