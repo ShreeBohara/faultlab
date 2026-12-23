@@ -24,7 +24,9 @@ default (every scenario once before any scenario twice) or plan-major, and recor
 its caps. `Scheduler.next` claims the next attempt only if measured plus reserved plus the attempt's
 own bound stays inside the batch caps; otherwise it raises `AdmissionRefused` and claims nothing. A
 plan without a dollar bound cannot enter a dollar-capped batch. `run_batch` drives one worker
-through a batch.
+through a batch. A refusal is never quiet: `run_batch` raises `AdmissionRefused` (`reason`, and `detail`
+with the numbers), the envelopes sealed before it are in the store, and `not_run` lists the planned
+trials that did not run: those without an envelope, and those the worker refused before a world existed. `batch_dollars(bound, trials)` is the cap that admits every trial at its full bound.
 
 ## The worker (`faultlab/lab/worker.py`)
 
@@ -44,8 +46,23 @@ through a batch.
    execution identity (pack digest, kernel tree digest, adapter digest, configuration digest).
 
 How a run ended is recorded on the attempt: a cap reached, the wall cap, a protocol error (an
-undeclared tool), an unsafe resend the journal refused, a cancelled task (`STOPPED`), an adapter
-exception (`INFRA_ERROR`). Each leaves a sealed envelope.
+undeclared tool), an unsafe resend the journal refused, a request to stop (`STOPPED`, reason
+`TASK_CANCELLED`), an adapter exception (`INFRA_ERROR`). Each leaves a sealed envelope.
+
+A request to stop is Ctrl-C under `asyncio.run`, or `Task.cancel`. The worker seals the current trial and
+then raises `asyncio.CancelledError`, so every loop over `worker.run` ends: `run_batch`, the repair and
+unseen studies, the bookings draw. It asks the task whether a stop was requested instead of waiting for
+the exception, which settles the cases an adapter could blur:
+
+- an adapter that never awaits, or that swallows the cancellation, still ends the batch;
+- a stop that arrives while a trial is being claimed seals that trial before the agent acts;
+- a stop that arrives after the agent has finished keeps the trial's real result, and still ends the batch;
+- a `CancelledError` from a task the adapter itself cancelled is the adapter's failure
+  (`INFRA_ERROR`, `ADAPTER_ERROR:CancelledError`), and the batch goes on;
+- the wall cap is not a stop: the trial ends as `WALL_CAP_REACHED`, and the batch goes on.
+
+An adapter blocked in a call that never returns to the event loop stops when that call ends. A second Ctrl-C
+does not wait: it can leave the current attempt open without an envelope, for `recover` to close.
 
 Scoring is separate. A `Referee` (`score(envelope, context) -> Verdict(task, findings)`) reads the
 sealed draft plus a `ScoringContext` (the trial's intent, what the agent was shown, the world's
@@ -105,6 +122,26 @@ delivery events, oracle `BELIEFS_TRUE`); an agent that claims success after only
 `VIOLATION` on the checks and a false belief on the oracle; the bridge refuses another pack, a
 missing snapshot and a plan that pins a different checker.
 
+## The run command
+
+`python -m faultlab run` (options in `ADAPTERS.md`) prints one JSON summary. Besides `trials` (the ones that
+ran) it always has `planned` (how many were scheduled), `not_run` (attempt id, scenario, lifecycle and
+reason of each trial that did not run) and `stopped` (`reason` and `detail`, or null).
+
+| Exit code | Meaning |
+|---|---|
+| 0 | every planned trial ran. Trial outcomes do not change the code: read `trials` |
+| 2 | the request was refused (bad argument, unknown pack or adapter); nothing ran |
+| 3 | a planned trial did not run: a cap stopped the batch, or the worker refused the trial before it started; one line on stderr says how many and why |
+| 130 | Ctrl-C: the current trial is sealed as `STOPPED`, no other starts, and one line on stderr says how many ran and how many are left |
+
+After Ctrl-C everything sealed before it is valid, the summary (and the bundle, if asked for) covers it, and the trials
+left stay `READY` in the store. There is no resume command yet.
+
+Evidence: `backend/tests/v2/test_run_command.py`; `backend/tests/v2/test_interrupt.py` (a real SIGINT to
+the command in its own process, and each case above).
+
+## Other commands
+
 `python -m faultlab store <trials.sqlite3> [--batch <id>]` prints a store's summary;
-`python -m faultlab run` (see `ADAPTERS.md`) schedules and runs a batch for a registered adapter;
 `python -m faultlab replay <bundle or store> --attempt <id> --store <out> [--scenario <id>] [--cut-at n]` re-runs a recorded trial into a fresh world (`EVIDENCE.md`).
