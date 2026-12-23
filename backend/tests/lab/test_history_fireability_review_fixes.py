@@ -34,6 +34,8 @@ from test_agent_history import P, Seeder, plan_request
 from test_history_fireability import (CONFIRM, DELAYED, STATUS, STATUS_TARGET, V2B_TABLE, Scripted, api_json, block_for,
                                       fire_status, raw, row_of, run_learn, seed_status_history, status_owner, table_row)
 
+pytestmark = pytest.mark.slow(part=5)
+
 owner = base.owner
 anyio_backend = base.anyio_backend
 

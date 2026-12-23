@@ -12,6 +12,8 @@ from app.lab.heldout_check import (
 from test_evaluation import setup
 from test_heldout_check import CASES, C, S, batch, trial
 
+pytestmark = pytest.mark.slow(part=1)
+
 
 @pytest.fixture
 def anyio_backend():

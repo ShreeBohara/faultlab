@@ -30,6 +30,8 @@ from app.lab.run_plans import read_run_plan
 from app.telemetry.safety import public_json
 from test_agent_history import PROTECTED_WORDS, Seeder, seed_protected, seed_screen
 
+pytestmark = pytest.mark.slow(part=3)
+
 owner = flow.owner
 anyio_backend = flow.anyio_backend
 C701 = flow.C701

@@ -22,6 +22,8 @@ from app.lab.storage import StoreConflict
 from test_baseline_study import settings
 from test_completion_study import harness
 
+pytestmark = pytest.mark.slow(part=1)
+
 
 @pytest.fixture
 def anyio_backend():

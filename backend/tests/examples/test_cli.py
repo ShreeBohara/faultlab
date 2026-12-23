@@ -5,8 +5,11 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
+
 from app.cli.example import write_report
 
+pytestmark = pytest.mark.slow(part=1)
 
 BACKEND = Path(__file__).resolve().parents[2]
 GUARDED_CLI = '''

@@ -16,6 +16,8 @@ from app.contracts.models import FaultSpec
 from app.examples import rejected_upgrade
 from app.examples.rejected_upgrade import run_example, run_trial
 
+pytestmark = pytest.mark.slow(part=1)
+
 
 @pytest.fixture
 def anyio_backend():

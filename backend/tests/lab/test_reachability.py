@@ -17,6 +17,8 @@ from app.lab import reachability
 from app.lab.reachability import (LABELLER_VERSION, TEMPLATES, UNKNOWN_STATUS_CHECKS, UnsupportedTarget,
                                    caller_model_for, fixed_rules, label_recipe, label_recipe_async, normal_path)
 
+pytestmark = pytest.mark.slow(part=3)
+
 AUDIT = Path(__file__).resolve().parents[3] / 'audit'
 
 

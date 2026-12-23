@@ -13,6 +13,8 @@ from app.cli.incident_evidence import main
 from app.incident_evidence import bundles, payments, runner
 from app.incident_evidence.models import IntegrityError, PAYMENTS, canonical, digest
 
+pytestmark = pytest.mark.slow(part=5)
+
 
 def _fail_execution(*args, **kwargs):
     raise AssertionError("inspection dispatched a subject")

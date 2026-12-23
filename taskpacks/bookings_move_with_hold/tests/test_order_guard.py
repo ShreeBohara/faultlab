@@ -2,8 +2,11 @@
 backend/, contracts/, audit/, frontend/, scripts/ or docs/, and the pack stays standalone."""
 import ast
 import json
+import os
 import sys
 from pathlib import Path
+
+import pytest
 
 from taskpacks.bookings_move_with_hold import order_guard, table
 
@@ -26,6 +29,37 @@ def test_order_task_identities_are_unchanged():
     assert result['order_identities']['contract_hash']['current'].startswith('6f9d7783')
     assert result['latest_freeze_file'] is not None
     assert result['passed']
+
+
+def _freeze(root, where, lock, file_time):
+    path = root / 'artifacts' / where
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fingerprints = {name: 'same' for name in order_guard.ORDER_IDENTITIES} | {'dependency_lock_hash': lock}
+    path.write_text(json.dumps({'schema_version': 'faultlab-gate-freeze/v1', 'fingerprints': fingerprints}))
+    os.utime(path, (file_time, file_time))
+    return path
+
+
+@pytest.mark.parametrize('file_times', [(1, 2, 3), (3, 2, 1), (5, 5, 5)])
+def test_the_newest_freeze_is_the_latest_dated_one_whatever_the_file_times(tmp_path, file_times):
+    _freeze(tmp_path, 'zz-undated/gate_freeze/current.json', 'undated', file_times[0])
+    newest = _freeze(tmp_path, 'aa-2026-11-20/gate_freeze/current.json', 'new', file_times[1])
+    _freeze(tmp_path, 'zz-2026-09-30/builder/gate_freeze/after.json', 'old', file_times[2])
+    path, value = order_guard.latest_freeze(tmp_path)
+    assert path == newest and value['fingerprints']['dependency_lock_hash'] == 'new'
+
+
+def test_freezes_of_one_newest_date_must_agree_on_the_order_identities(tmp_path):
+    first = _freeze(tmp_path, 'work-2026-11-20/gate_freeze/after.json', 'same', 2)
+    _freeze(tmp_path, 'work-2026-11-20/gate_freeze/before.json', 'same', 3)
+    assert order_guard.latest_freeze(tmp_path)[0] == first
+    _freeze(tmp_path, 'work-2026-11-20/gate_freeze/before.json', 'moved', 1)
+    with pytest.raises(RuntimeError, match='disagree on the order identities.*after.json.*before.json'):
+        order_guard.latest_freeze(tmp_path)
+
+
+def test_without_any_freeze_there_is_no_latest_one(tmp_path):
+    assert order_guard.latest_freeze(tmp_path) == (None, None)
 
 
 def test_gate_freeze_output_never_includes_the_sealed_audit_files():

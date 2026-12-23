@@ -16,6 +16,8 @@ from app.lab import citation_status, diagnosis_guide, diagnosis_protocol, loop_l
 from app.lab.loop_limits import mechanic_context_declaration
 from test_citation_status import diagnosis_answer, native_loop, requests_of
 
+pytestmark = pytest.mark.slow(part=4)
+
 
 @pytest.fixture
 def anyio_backend(): return 'asyncio'

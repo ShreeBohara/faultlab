@@ -24,7 +24,7 @@ from app.lab.storage import LabStore
 from app.simulator.main import create_app
 from app.config import Settings
 
-pytestmark = pytest.mark.localhost_http
+pytestmark = [pytest.mark.localhost_http, pytest.mark.slow(part=2)]
 
 
 @pytest.fixture

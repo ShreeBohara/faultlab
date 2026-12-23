@@ -11,6 +11,8 @@ from app.examples.rejected_upgrade import run_trial
 from app.incident_evidence.models import IntegrityError, canonical
 from app.incident_evidence.orders import load_orders_facts, project_orders_facts
 
+pytestmark = pytest.mark.slow(part=4)
+
 
 @pytest.fixture
 def anyio_backend():

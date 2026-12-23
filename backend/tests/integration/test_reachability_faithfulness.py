@@ -17,6 +17,8 @@ from app.lab.budgets import BudgetExhausted, EpisodeMeter
 from app.lab.reachability import UNKNOWN_STATUS_CHECKS, caller_model_for, fixture_for, label_recipe
 from app.lab.storage import LabStore
 
+pytestmark = pytest.mark.slow(part=1)
+
 
 def P(kind, tool, service, occurrence, **parameters):
     return {'kind': kind, 'target_tool': tool, 'target_service': service, 'occurrence': occurrence, 'parameters': parameters}

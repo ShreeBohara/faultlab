@@ -22,6 +22,8 @@ from app.lab.runner import B1_CONTROL_ID, B1_CONTROL_MODEL
 from app.lab.storage import StoreConflict
 from app.referee.manifests import load_manifest
 
+pytestmark = pytest.mark.slow(part=3)
+
 ACTOR_MODEL = 'deepseek-ai/DeepSeek-V3.1'
 EXPLORER_MODEL = 'deepseek-ai/DeepSeek-V4-Pro-0813'
 CASES = {case['case_id']: case for case in load_manifest('development')['cases']}
