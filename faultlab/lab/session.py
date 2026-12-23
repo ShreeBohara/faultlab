@@ -283,9 +283,16 @@ class TrialSession:
                                         "connection it kept from before that can fail here; that is not a mistake in this trial."},
                     plane="evaluator")
 
-    def earlier_tasks_stopped(self, reason: str) -> None:
-        """Record that work the agent had started in an earlier trial was stopped together with that trial."""
-        self._event("earlier_tasks_stopped", {"reason": reason, "note": "A client the agent made in that trial may have lost its background "
+    def earlier_work_running(self, names: list[str], number: int, asked_to_stop: int) -> None:
+        """Record that tasks which the agent started in an earlier trial are still running, and what that means."""
+        self._event("earlier_work_running", {
+            "tasks": [plain_text(name, 120) for name in names[:10]], "number": number, "asked_to_stop": asked_to_stop,
+            "note": "Tasks the agent started in an earlier trial are still running. For a client's own background task that is normal. "
+                    "What they use, such as a model, is not counted in this trial."}, plane="evaluator")
+
+    def earlier_tasks_asked_to_stop(self, reason: str) -> None:
+        """Record that work the agent had started in an earlier trial was asked to stop together with that trial."""
+        self._event("earlier_tasks_asked_to_stop", {"reason": reason, "note": "A client the agent made in that trial may have lost its background "
                                               "task and can fail here; that is not a mistake in this trial."}, plane="evaluator")
 
     def _deliver(self, call_id, attempt_id, tool, contract, operation_id, result: TransportResult, reports_on: str | None,

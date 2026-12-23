@@ -335,10 +335,10 @@ def test_what_a_cut_off_trial_started_is_stopped_and_an_earlier_client_lives_on(
         return REPORT
     first, second, third, fourth = trials(agent, 4, wall=[60, 3 if how == "time limit" else 60, 60, 60])
     assert healthy(first) and healthy(third) and healthy(fourth) and second.attempt.terminal_reason is not None
-    assert seen[1].cancelled() and not events(second, "earlier_tasks_stopped")
+    assert seen[1].cancelled() and not events(second, "earlier_tasks_asked_to_stop")
     for envelope in (third, fourth):
-        [note] = events(envelope, "earlier_tasks_stopped")
-        assert "cut off" in note["reason"] and "client" in note["note"] and not events(envelope, "runner_replaced")
+        [note] = events(envelope, "earlier_tasks_asked_to_stop")
+        assert "asked to stop" in note["reason"] and "client" in note["note"] and not events(envelope, "runner_replaced")
 
 
 def test_work_that_starts_itself_again_when_it_is_stopped_ends_too(trials):
@@ -375,10 +375,69 @@ def test_a_cut_off_trial_that_left_nothing_behind_needs_no_note(trials, patient)
             await asyncio.gather(asyncio.sleep(600), asyncio.sleep(600))
         return REPORT
     second = trials(agent, 2, wall=[2, 60])[1]
-    assert healthy(second) and not events(second, "earlier_tasks_stopped") and not events(second, "runner_replaced")
+    assert healthy(second) and not events(second, "earlier_tasks_asked_to_stop") and not events(second, "runner_replaced")
+    assert not events(second, "earlier_work_running")
 
 
-def test_after_a_normal_end_leftover_tasks_run_on(trials):
+def test_after_an_error_of_the_agent_its_other_tasks_are_asked_to_stop(trials, patient):
+    """As in ``gather(a(), b())``: ``a`` fails, and ``b`` would go on asking a model in the later trials."""
+    beats, asked, calls = [], [], []
+
+    async def every_moment(where):
+        while True:
+            where.append(1)
+            await asyncio.sleep(0.01)
+
+    async def fails():
+        await asyncio.sleep(0.05)
+        raise ValueError("one branch failed")
+
+    async def agent(task):
+        calls.append(1)
+        if len(calls) == 1:
+            asyncio.create_task(every_moment(beats))                           # a client's own, from a trial that ended normally
+        elif len(calls) == 2:
+            await asyncio.gather(fails(), every_moment(asked))
+        else:
+            before = len(beats), len(asked)
+            await asyncio.sleep(0.5)
+            assert len(beats) > before[0] and len(asked) == before[1] > 0
+        return REPORT
+    first, second, third, fourth = trials(agent, 4)
+    assert healthy(first) and events(second, "agent_failed")[0]["message"] == "one branch failed"
+    for envelope in (third, fourth):
+        assert healthy(envelope) and "ended with an error" in events(envelope, "earlier_tasks_asked_to_stop")[0]["reason"]
+        [running] = events(envelope, "earlier_work_running")                   # the client's task, and not the one that has stopped
+        assert running["number"] == 1 and running["asked_to_stop"] == 0
+
+
+def test_a_task_that_does_not_listen_is_said_to_be_running_still(trials, patient):
+    calls, end = [], []
+
+    async def deaf():
+        while not end:
+            try:
+                await asyncio.sleep(0.01)
+            except BaseException:                                              # the usual mistake: a bare except in a retry loop
+                pass
+
+    async def agent(task):
+        calls.append(1)
+        if len(calls) == 1:
+            asyncio.create_task(deaf())
+            await asyncio.sleep(600)
+        return REPORT
+    first, second, third = trials(agent, 3, wall=[2, 60, 60])
+    end.append(1)
+    assert events(first, "earlier_work_running") == []
+    for envelope in (second, third):
+        [running] = events(envelope, "earlier_work_running")
+        assert healthy(envelope) and running["number"] == running["asked_to_stop"] == 1 and running["tasks"][0].endswith("deaf")
+        [note] = events(envelope, "earlier_tasks_asked_to_stop")
+        assert "were stopped" not in str(note) and "not counted" in running["note"]
+
+
+def test_after_a_normal_end_leftover_tasks_run_on_and_the_next_trial_says_so(trials):
     beats, before = [], []
 
     async def heartbeat():
@@ -393,7 +452,10 @@ def test_after_a_normal_end_leftover_tasks_run_on(trials):
         await asyncio.sleep(0.2)
         return REPORT
     first, second = trials(agent, 2)
-    assert healthy(first) and healthy(second) and not events(second, "earlier_tasks_stopped") and len(beats) > before[1] + 2
+    assert healthy(first) and healthy(second) and not events(second, "earlier_tasks_asked_to_stop") and len(beats) > before[1] + 2
+    [running] = events(second, "earlier_work_running")
+    assert running["number"] == 1 and running["asked_to_stop"] == 0 and running["tasks"][0].endswith("heartbeat")
+    assert events(first, "earlier_work_running") == [] and "normal" in running["note"]
 
 
 # -- a helper of another agent, noticed only when it has run --------------------------------------------------------------------------
