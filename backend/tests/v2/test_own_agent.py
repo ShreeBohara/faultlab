@@ -420,12 +420,12 @@ def cost_of(lab, use, **caps):
 
 def test_a_cost_nobody_reported_is_not_measured(lab):
     _, cost, usage = cost_of(lab, lambda task: None)
-    assert cost.dollars_measured is None and usage["model_use"] == "not_reported"
+    assert cost.dollars_measured is None and usage["model_use"] == "not_reported" and "dollars_reported" not in usage
 
 
 def test_an_agent_without_a_model_may_say_zero(lab):
     _, cost, usage = cost_of(lab, lambda task: task.record_usage(dollars=0))
-    assert cost.dollars_measured == 0.0 and usage["model_use"] == "reported"
+    assert cost.dollars_measured == 0.0 and usage["model_use"] == "reported" and usage["dollars_reported"] == 0.0
 
 
 def test_reported_use_adds_up(lab):
@@ -441,8 +441,8 @@ def test_one_report_without_dollars_leaves_the_cost_unmeasured(lab):
         task.record_usage(model_calls=1, dollars=0.25)
         task.record_usage(model_calls=1)
         task.record_usage(model_calls=1, dollars=0.25)
-    _, cost, _ = cost_of(lab, use, dollars=1.0)
-    assert cost.dollars_measured is None and cost.model_calls == 3
+    _, cost, usage = cost_of(lab, use, dollars=1.0)
+    assert cost.dollars_measured is None and cost.model_calls == 3 and usage["dollars_reported"] == 0.5
 
 
 def test_a_cost_over_the_plans_cap_is_recorded_and_the_report_still_counts(lab):

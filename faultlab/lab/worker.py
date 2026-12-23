@@ -497,7 +497,7 @@ class TrialWorker:
                                              "configuration": ran},
                  "calls": session.calls, "events": [e.model_dump(mode="json") for e in agent_events],
                  "orchestrator": orchestrator, "world_events": world_events, "fault_executions": faults,
-                 "report": session.report if session.report_submitted else None, "usage": usage.model_dump(mode="json")}
+                 "report": session.report if session.report_submitted else None, "usage": session.usage_record()}
         # First seal: the execution evidence with the task outcome still pending (a valid envelope in its own
         # right). The oracle and the referee read that sealed draft; the final seal carries their results.
         completeness = "complete" if execution != "INFRA_ERROR" and "WORLD_UNSETTLED" not in notes else "incomplete"

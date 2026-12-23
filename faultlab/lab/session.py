@@ -49,6 +49,10 @@ class ProtocolError(FaultLabError, ValueError):
     """The adapter asked for something the pack does not declare."""
 
 
+class AgentHasEnded(FaultLabError):
+    """The adapter went on after ``agent_ends``, where nothing is the agent's any more: its own mistake, not the agent's."""
+
+
 class AgentError(FaultLabError):
     """The agent under test failed in its own code: whose fault it is, and what it said.
 
@@ -150,7 +154,8 @@ class TrialSession:
     def agent_ends(self) -> None:
         """The agent's report has arrived: what the adapter still does, such as ending a process, is not the agent's time.
 
-        That work gets the same limit once more. Only the first call counts.
+        That work gets the same limit once more. Only the first call counts. From here on tool calls, waits and model calls are
+        refused with ``AgentHasEnded``, because their time would not count; the report and costs can still be handed in.
         """
         if self.agent_ended is None:
             if self._limit_begins_anew():
@@ -180,7 +185,7 @@ class TrialSession:
 
     def model_call(self, *, input_tokens: int = 0, output_tokens: int = 0, dollars: float | None = 0.0) -> None:
         """Charge one model call before it is made; a cap reached is refused, never silently exceeded."""
-        self._require_open()
+        self._require_acting()
         if self.caps.model_calls is not None and self.usage.model_calls >= self.caps.model_calls:
             raise CapExhausted("model_calls", self.caps.model_calls)
         self.usage.model_calls += 1
@@ -206,7 +211,7 @@ class TrialSession:
     def report_usage(self, *, model_calls: int = 0, input_tokens: int = 0, output_tokens: int = 0, dollars: float | None = None) -> None:
         """Add what the agent says it used. It is already spent, so it is recorded even beyond a cap and never ends the trial:
         the calls are for the fixed checks to judge, and ``over_dollar_cap`` tells the adapter to let the agent only report.
-        One report without dollars leaves the trial's dollars unmeasured."""
+        One report without dollars leaves the trial's dollars unmeasured; what was named stays in ``usage_record``."""
         self._require_open()
         was_over = self.over_dollar_cap
         first = self.usage.model_use == "not_reported"
@@ -218,6 +223,12 @@ class TrialSession:
         self.dollars_reported += float(dollars or 0)
         if self.over_dollar_cap and not was_over:
             self._event("dollar_cap_passed", {"dollars_reported": self.dollars_reported, "dollar_cap": self.caps.dollars})
+
+    def usage_record(self) -> dict:
+        """The usage as it is sealed. ``dollars_reported`` is there when the agent reported its use: the sum of the costs it named,
+        which is the least it spent when one cost was not known."""
+        named = {"dollars_reported": self.dollars_reported} if self.usage.model_use == "reported" else {}
+        return {**self.usage.model_dump(mode="json"), **named}
 
     @property
     def over_dollar_cap(self) -> bool:
@@ -233,6 +244,11 @@ class TrialSession:
         if self.closed:
             raise ProtocolError("The session is closed")
 
+    def _require_acting(self):
+        self._require_open()
+        if self.agent_ended is not None:
+            raise AgentHasEnded("The agent has ended: only its report and its costs can still be handed in")
+
     # -- acting ----------------------------------------------------------------------------------------
 
     async def call(self, tool: str, request: dict | None = None, *, caller: str = "agent", hook: str | None = None) -> Observation:
@@ -241,7 +257,7 @@ class TrialSession:
         ``request`` carries what the pack's routes carry: identities (``order_id``, ``operation_id``,
         ``service``) and, for a write, ``payload``. The pinned bytes are the canonical payload.
         """
-        self._require_open()
+        self._require_acting()
         try:
             contract = self.pack.tool(tool)
             request = dict(request or {})
@@ -443,7 +459,7 @@ class TrialSession:
         return relabel(body)
 
     async def wait(self, ticks: int, *, caller: str = "agent", hook: str | None = None) -> int:
-        self._require_open()
+        self._require_acting()
         tick = self.transport.advance(self.world_id, ticks)
         self.usage.waits += 1
         self.usage.ticks = tick
@@ -617,5 +633,5 @@ def _shape_problem(model: type[StrictModel], report: Any) -> str | None:
         return plain_text(error, 1000)
 
 
-__all__ = ["AgentError", "CapExhausted", "Observation", "ProtocolError", "RETRYABLE_CODES", "RETRYABLE_STATUSES", "TrialSession", "Usage",
+__all__ = ["AgentError", "AgentHasEnded", "CapExhausted", "Observation", "ProtocolError", "RETRYABLE_CODES", "RETRYABLE_STATUSES", "TrialSession", "Usage",
            "plain_text", "recordable", "sketch"]

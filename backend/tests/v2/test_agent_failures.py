@@ -1,5 +1,6 @@
 """What the record says when the agent under test fails: whose failure it was, what is missing and why; and the batch goes on."""
 import asyncio
+import contextlib
 import os
 from pathlib import Path
 import sys
@@ -12,8 +13,8 @@ from faultlab.adapters.base import AdapterSpec, BaseAdapter
 from faultlab.agents import load_agent
 from faultlab.core import Caps
 from faultlab.evidence import EnvSpec, validate_structure
-from faultlab.lab import TrialStore, TrialWorker, run_batch, schedule
-from faultlab.lab.session import AgentError
+from faultlab.lab import AdmissionRefused, TrialStore, TrialWorker, run_batch, schedule
+from faultlab.lab.session import AgentError, AgentHasEnded
 from faultlab.lab.worker import OTHER_AGENTS_FILE
 from faultlab.packs import load_pack
 from faultlab.referee.bookings import BookingsReferee
@@ -279,6 +280,28 @@ def test_the_digest_of_the_code_is_the_same_for_other_cases_and_settings(store):
     assert first.outcome.identity.configuration_digest != second.outcome.identity.configuration_digest
 
 
+# -- what an agent says it spent ------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("named, counts, sealed", [(5.0, 5.0, 1), (0.004, 0.01, 3), (None, 0.01, 3)], ids=["more than its limit", "less", "nothing"])
+def test_a_named_cost_counts_for_the_batch_although_another_was_not_known(store, named, counts, sealed):
+    def agent(task):
+        if named is not None:
+            task.record_usage(model_calls=1, dollars=named)
+            task.record_usage(model_calls=1)
+    adapter = load_agent(agent, settings={"named": named})
+    plan = load_pack(ORDERS).plan("dev-1", agent=adapter.manifest(), environment=EnvSpec(kind="simulator"), protocol_version="t",
+                                  caps=Caps(http_attempts=18, model_calls=8, dollars=0.01, wall_seconds=60))
+    plan = plan.model_copy(update={"repetition": plan.repetition.model_copy(update={"k": 3})})
+    batch = schedule(store, [plan], name="t", caps=Caps(dollars=0.0301))
+    with pytest.raises(AdmissionRefused, match="BATCH_DOLLAR_CAP") if sealed < 3 else contextlib.nullcontext():
+        asyncio.run(run_batch(store, batch.batch_id, TrialWorker(store=store), adapter))
+    envelopes = store.envelopes()
+    assert len(envelopes) == sealed and {envelope.outcome.cost.dollars_measured for envelope in envelopes} == {None}
+    assert {envelope.source_facts["usage"].get("dollars_reported") for envelope in envelopes} == {named}
+    measured = store.spent(batch_id=batch.batch_id)["measured"]
+    assert measured["dollars"] == pytest.approx(counts * sealed) and measured["envelopes_without_measured_dollars"] == sealed
+
+
 # -- the agent's time begins when the agent begins --------------------------------------------------------------------------
 
 def timed(envelope):
@@ -287,22 +310,37 @@ def timed(envelope):
     return found
 
 
-def test_what_comes_before_and_after_the_agent_is_not_its_time(store):
+@pytest.fixture
+def skip(monkeypatch):
+    """Puts the clock of the event loop forward, so that a limit of a minute passes at once and a slow computer has room."""
+    skipped = [0.0]
+    monkeypatch.setattr(asyncio.BaseEventLoop, "time", lambda loop: time.monotonic() + skipped[0])
+
+    def forward(seconds):
+        skipped[0] += seconds
+    return forward
+
+
+def test_what_comes_before_and_after_the_agent_is_not_its_time(store, skip):
     """Each of the three phases fits the limit, all together do not."""
+    async def passes(seconds):
+        skip(seconds)
+        await asyncio.sleep(0.01)                                             # a limit that is due cuts the adapter off here
+
     async def prepares(act, session):
-        await asyncio.sleep(0.7)
+        await passes(40)
         session.agent_starts()
-        await asyncio.sleep(0.7)
+        await passes(40)
         report = await act(session)
         session.agent_ends()
-        await asyncio.sleep(0.7)
+        await passes(40)
         session.agent_starts(), session.agent_ends()                          # only the first call of each counts
         return report
-    [envelope] = trials(store, Scripted(prepares), wall_seconds=2)
+    [envelope] = trials(store, Scripted(prepares), wall_seconds=60)
     assert envelope.outcome.task == "COMPLETED" and envelope.attempt.terminal_reason is None
     seconds = timed(envelope)
-    assert seconds["seconds_before_the_agent"] >= 0.65 and seconds["seconds_after_the_agent"] >= 0.65
-    assert 0.65 <= envelope.outcome.cost.wall_seconds < 2 and seconds["seconds_of_the_agent"] == round(envelope.outcome.cost.wall_seconds, 3)
+    assert 40 <= seconds["seconds_before_the_agent"] < 60 and 40 <= seconds["seconds_after_the_agent"] < 60
+    assert 40 <= envelope.outcome.cost.wall_seconds < 60 and seconds["seconds_of_the_agent"] == round(envelope.outcome.cost.wall_seconds, 3)
 
 
 def test_an_adapter_that_says_nothing_is_timed_from_the_beginning(store):
@@ -314,58 +352,86 @@ def test_an_adapter_that_says_nothing_is_timed_from_the_beginning(store):
     assert not any(event.kind == "agent_timed" for event in envelope.events)
 
 
-def test_the_agents_own_limit_is_still_its_limit(store):
+def test_the_agents_own_limit_is_still_its_limit(store, skip):
     async def too_slow(act, session):
-        await asyncio.sleep(0.2)
+        skip(30)
         session.agent_starts()
-        await asyncio.sleep(60)
-    [envelope] = trials(store, Scripted(too_slow), wall_seconds=0.4)
+        skip(70)
+        await asyncio.sleep(600)
+    [envelope] = trials(store, Scripted(too_slow), wall_seconds=60)
     assert (envelope.outcome.execution, envelope.attempt.terminal_reason) == ("COMPLETED", "WALL_CAP_REACHED")
-    assert 0.35 <= envelope.outcome.cost.wall_seconds < 30 and timed(envelope)["seconds_before_the_agent"] >= 0.15
+    assert 70 <= envelope.outcome.cost.wall_seconds < 100 and 30 <= timed(envelope)["seconds_before_the_agent"] < 60
 
 
 @pytest.mark.parametrize("error", [RuntimeError, TimeoutError])
 @pytest.mark.parametrize("cut_off", [True, False], ids=["never ends", "fails"])
-def test_a_start_that_never_ends_or_fails_is_no_result_of_the_agent(store, error, cut_off):
+def test_a_start_that_never_ends_or_fails_is_no_result_of_the_agent(store, skip, error, cut_off):
     async def starts(act, session):
         try:
-            await asyncio.sleep(60 if cut_off else 0)
+            skip(70 if cut_off else 0)
+            await asyncio.sleep(600 if cut_off else 0)
         except asyncio.CancelledError:
             pass
         raise error("the process did not start")
-    first, second = trials(store, Scripted(starts), count=2, wall_seconds=2)
+    first, second = trials(store, Scripted(starts), count=2, wall_seconds=60)
     assert (first.outcome.execution, first.outcome.task) == ("INFRA_ERROR", None)
     assert first.attempt.terminal_reason == f"ADAPTER_ERROR:{error.__name__}" and ran(first)["scored_by"]["referee"] is None
     assert second.outcome.task == "COMPLETED"
 
 
-def test_work_after_the_agent_that_never_ends_is_not_the_agents_limit(store):
+def test_work_after_the_agent_that_never_ends_is_not_the_agents_limit(store, skip):
     async def hangs(act, session):
         session.agent_starts()
         session.submit(await act(session))
         session.agent_ends()
-        await asyncio.sleep(60)
-    [envelope] = trials(store, Scripted(hangs), wall_seconds=2)
+        skip(70)
+        await asyncio.sleep(600)
+    [envelope] = trials(store, Scripted(hangs), wall_seconds=60)
     assert (envelope.outcome.execution, envelope.attempt.terminal_reason) == ("INFRA_ERROR", "ADAPTER_ERROR:TimeoutError")
 
 
 @pytest.mark.parametrize("which", ["agent_starts", "agent_ends"])
 @pytest.mark.parametrize("told", [False, True], ids=["nobody was told yet", "being cut off"])
-def test_a_call_just_as_the_limit_runs_out_gives_no_new_time(store, which, told):
+def test_a_call_just_as_the_limit_runs_out_gives_no_new_time(store, skip, which, told):
     """Too late to start: the agent had no time, so nothing is its fault. Too late to end: its time was over."""
     async def late(act, session):
+        skip(70)
         if told:
             try:
-                await asyncio.sleep(60)
+                await asyncio.sleep(600)
             except asyncio.CancelledError:
                 getattr(session, which)()
                 raise
-        time.sleep(0.3)                                                      # the limit passes while the loop is blocked
         getattr(session, which)()
-        await asyncio.sleep(60)
-    [envelope] = trials(store, Scripted(late), wall_seconds=0.2)
+        await asyncio.sleep(600)
+    [envelope] = trials(store, Scripted(late), wall_seconds=60)
     expected = ("INFRA_ERROR", "ADAPTER_ERROR:TimeoutError") if which == "agent_starts" else ("COMPLETED", "WALL_CAP_REACHED")
-    assert (envelope.outcome.execution, envelope.attempt.terminal_reason) == expected and envelope.outcome.cost.wall_seconds < 30
+    assert (envelope.outcome.execution, envelope.attempt.terminal_reason) == expected and envelope.outcome.cost.wall_seconds < 100
+
+
+@pytest.mark.parametrize("work", ["call", "wait", "model_call"])
+def test_after_the_agent_only_its_report_and_its_costs_are_taken(store, work):
+    """What the adapter does then has no time that counts. If it does not catch the refusal, that is its failure, not the agent's."""
+    async def goes_on(act, session, catches):
+        session.expect_reported_usage()
+        report = await act(session)
+        session.agent_ends()
+        before = (session.usage.model_dump(), len(session.calls))
+        try:
+            if work == "model_call":
+                session.model_call()
+            else:
+                await (session.wait(1) if work == "wait" else session.call("get_order", {"order_id": session.intent["order_id"]}))
+        except AgentHasEnded:
+            assert (session.usage.model_dump(), len(session.calls)) == before
+            if not catches:
+                raise
+        session.report_usage(model_calls=1, dollars=0.25)
+        session.submit(report)
+    [fine] = trials(store, Scripted(lambda act, session: goes_on(act, session, True)), dollars=1.0)
+    assert fine.outcome.task == "COMPLETED" and fine.attempt.terminal_reason is None and fine.outcome.cost.dollars_measured == 0.25
+    fails = trials(store, Scripted(lambda act, session: goes_on(act, session, False)), dollars=1.0)[-1]
+    assert (fails.outcome.execution, fails.attempt.terminal_reason) == ("INFRA_ERROR", "ADAPTER_ERROR:AgentHasEnded")
 
 
 def test_a_stop_during_the_start_is_a_stop(store):
