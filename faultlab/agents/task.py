@@ -130,6 +130,7 @@ class Bridge:
         self.over: str | None = None                               # why no further call is taken
         self.made = self.refused = 0
         self.left_over_seen = self.used_old_tool = False
+        self.agent_loops: set[asyncio.AbstractEventLoop] = set()   # those on which the agent has used a tool
 
     # -- the agent's side ------------------------------------------------------------------------------
 
@@ -153,6 +154,8 @@ class Bridge:
         caller = TRIAL.get()
         if os.getpid() != self.process:
             return
+        if (loop := asyncio._get_running_loop()) is not None:
+            self.agent_loops.add(loop)
         if self.over is not None and (caller is None or caller.over is not None):      # old work with its old tools: TrialOver follows
             for trial in list(self.open_trials):       # whoever waits for that work finds the reason in the record
                 trial._name_left_over(name, inputs)
@@ -174,11 +177,7 @@ class Bridge:
             pass
 
     def without_folders(self, report: Any, problem: str | None) -> tuple[Any, str | None]:
-        """A report from ``recordable`` as it may be sealed. It is judged as the agent wrote it, not by its shorter form."""
-        shorter = self.folders.value(report)
-        if shorter is not report and problem is None:
-            problem = _shape_problem(self.session.pack.report_model, report)
-        return shorter, problem and self.folders.text(problem)
+        return sealable(report, problem, self.folders, self.session.pack.report_model)
 
     def earlier_work(self, names: list[str], number: int, asked_to_stop: int) -> None:
         """From the agent's thread, before the agent starts: tasks of earlier trials that are still there."""
@@ -227,11 +226,12 @@ class Bridge:
 
     # -- the lab's side --------------------------------------------------------------------------------
 
-    async def _call_on_lab(self, name: Any, inputs: Any) -> tuple[dict | None, str | None]:
-        """One tool call: ``(reply, None)``, or ``(None, why)`` when the trial is over."""
+    async def _call_on_lab(self, name: Any, inputs: Any, problem: str | None = None) -> tuple[dict | None, str | None]:
+        """One tool call: ``(reply, None)``, or ``(None, why)`` when the trial is over. ``problem``: what is wrong with it, when
+        the agent's own process has found that out, because the inputs could not be sent as they were."""
         if self.over is not None:
             return None, f"{self.over}; this call changed nothing"
-        problem = self.brief.input_problem(name, inputs)
+        problem = problem or self.brief.input_problem(name, inputs)
         if problem is not None:
             known = isinstance(name, str) and any(tool.name == name for tool in self.brief.tools)
             return self._refuse(name, inputs, "INVALID_INPUT" if known else "UNKNOWN_TOOL", problem)
@@ -324,6 +324,14 @@ class Bridge:
             self.loop.call_soon_threadsafe(settle)
         except RuntimeError:                           # the run is long over: nobody waits for this report
             pass
+
+
+def sealable(report: Any, problem: str | None, folders: Folders, model: type) -> tuple[Any, str | None]:
+    """A report from ``recordable`` as it may be sealed. It is judged as the agent wrote it, not by its shorter form."""
+    shorter = folders.value(report)
+    if shorter is not report and problem is None:
+        problem = _shape_problem(model, report)
+    return shorter, problem and folders.text(problem)
 
 
 def agent_error(error: BaseException, message: str | None = None, frames: list | None = None,

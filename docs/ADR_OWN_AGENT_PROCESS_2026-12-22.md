@@ -1,6 +1,64 @@
 # ADR: should every own agent run in a process of its own?
 
-Date: 2026-12-22. Status: accepted on 2026-12-22, to be built before 0.1. The text below describes the state before that work.
+Date: 2026-12-22. Status: accepted and built on 2026-12-22. The next section says what was built. The text after it is the note that
+was decided on, and describes the state before that work.
+
+## As built
+
+**An agent named by its path (`my_agent.py:agent`) runs in a new process for each trial. An agent given as a function runs in the
+user's program, as before.** The code is in `faultlab/agents/process.py` (the lab's side) and `child.py` (the agent's side).
+
+- **The lab never imports the agent's file,** also not to load it. `load_agent` starts a process that loads the file, says what it
+  found, and ends. So the top level of the file runs once at the start and once more for each trial: **no paid calls there.**
+- **The end of a trial.** The process is asked to stop. One second later it is ended, with everything in its group. If the lab itself
+  dies, also through `kill -9`, the process notices and ends in the same way.
+- **Every way to end is the agent's own** and the batch goes on: `sys.exit`, `os._exit`, a crash in C code, killed for its memory, or
+  nonsense on the connection. What the agent reported before that still counts. A Python that cannot start, and a file that takes more
+  than two minutes to load, are not blamed on the agent (`AgentNotReady`).
+- **Files.** Each trial compares the hashes of the agent's files before any of its code runs. After a change the trial ends as
+  `FilesChanged`, with a sentence that names the file, and is not scored.
+- **Helpers in another folder,** such as a `src/` that the agent opens itself, show only when the agent's code runs. The process
+  reads such a file, runs exactly what it read, and tells the lab its name and hash at that moment, so this holds also for a trial
+  that crashes or runs out of time. If an earlier trial ran another file under that name, or another content, the trial ends there as
+  `FilesChanged`: before the agent has its task when the import is at the top of the file. Only what both trials loaded is compared.
+- **What the identity cannot know.** The agent's identity is fixed before the first trial, from what loading its file shows. A helper
+  imported at the top belongs to it, also one in `src/`. A helper from `src/` that only the function imports does not, and neither does
+  a module whose name is put together while the agent runs. These are in the record of each trial that loads them.
+- **Copies made with `os.fork()`** say nothing to the lab. They end as in any Python program, with their own exit code and traceback.
+- **What the lab can read:** `own_files` (name and hash of each helper; after a trial, of those that this trial had), `packages`
+  (what the agent imports, with versions, as its own process found them) and `wrong_file` (None, or why nobody may score the trial).
+  Both kinds of agent have them.
+
+**The same records both ways.** One set of tests runs the same agents as a path and as a function, and compares the whole record:
+both tasks on all 14 public cases, refused calls, errors, reports, costs, shortened folders and removed secrets.
+
+**Differences that stay:**
+
+| | Named by its path | Given as a function |
+|---|---|---|
+| Kept between trials | nothing | clients, locks and caches |
+| Start of each trial | at least 0.3 s, plus the agent's own imports. It does not count as the agent's time once package 3 is merged | nothing |
+| The time limit | ends the process and all its threads and programs | asks its tasks to stop, also those on a loop of its own that has used a tool. Threads go on |
+| `os._exit`, a crash in C code | ends the trial | ends the lab |
+| Two agents with a `tools.py` each | fine | refused, or noticed when it has run |
+| `print` | shown at once. pytest's `capfd` sees it, `capsys` does not | both see it |
+| Mocks and closures of a test | do not work | work |
+| Windows | not yet: a clear message says to give the function | works as before |
+
+**Limits.** A program that the agent puts into a session of its own goes on. A compiled helper, or a file that the agent loads by
+its place (`spec_from_file_location`), is read when loading or the trial ends, not when it runs. Helpers that only a copy or
+another program of the agent loads are not seen. An agent that writes new code into its own folder in each trial and imports it
+has no result from the second one on; code written into the folder for temporary files does not count. A changed file ends every
+remaining trial before anything runs, but does not stop the batch at once; that would be a change in the command line. If an agent
+changes its own files while it runs, the next trial is refused. The agent's process gets the lab's folder, environment, `sys.path`
+and `sys.argv`, but not an import hook that the program added to `sys.meta_path` itself. Only the agent's files are compared
+before each trial: somebody who edits FaultLab's own code during a batch gets the new code in the next process, while the record
+names the old one.
+
+**Corrected:** the cost table below gives 0.06 s for a new process. That prototype took less over than the real one, which loads the
+part of FaultLab the agent needs. The real figure is at least 0.3 s on a quiet machine.
+
+**Closed by this:** R4, P3, S2, S6 and S7 for path agents; S3 and S4 for both (tried in all four orders of path and function).
 
 Today an own agent runs inside the lab's program, in one lasting thread with one event loop. Many cases from the reviews of
 package 2 come from this sharing. The alternatives are one process for all trials of an agent, or a new process for each trial.
