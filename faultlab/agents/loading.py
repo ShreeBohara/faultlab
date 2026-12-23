@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 from faultlab.agents.function_agent import FunctionAgent, OwnAgent
 from faultlab.agents.own_files import Clash, FilesPythonFinds, OwnFiles, packages
-from faultlab.agents.process import AgentNotReady, AgentRefused, PathAgent, load_once
+from faultlab.agents.process import AgentNotReady, AgentRefused, FilesChanged, PathAgent, load_once
 from faultlab.core import FaultLabError
 from faultlab.lab.session import AgentError
 
@@ -52,7 +52,7 @@ def load_agent(agent: str | Callable, *, settings: dict | None = None, model: st
             if refused.trace:
                 error.add_note(refused.trace)
             raise error from None
-        except (AgentError, AgentNotReady) as error:
+        except (AgentError, AgentNotReady, FilesChanged) as error:
             raise AgentLoadError(f"{path.name} could not be loaded: {getattr(error, 'message', error)}") from None
     if not callable(agent):
         raise AgentLoadError(f'Give a function, or a string such as "my_agent.py:agent", not a {type(agent).__name__}')
@@ -68,22 +68,24 @@ def load_agent(agent: str | Callable, *, settings: dict | None = None, model: st
 
 
 class LoadHere:
-    """In the agent's own process: read its files, and then run them. ``also``: those that only showed when it ran before."""
+    """In the agent's own process: read its files, and then run them. ``also``: those that only showed when it was loaded first.
+    ``tell`` is given each file that shows only when it runs (see ``OwnFiles``)."""
 
-    def __init__(self, file: str, name: str, also: dict[str, str]):
+    def __init__(self, file: str, name: str, also: dict[str, str], tell: Callable[[str, str, Path, str], None]):
         self.path, self.name = Path(file), name
         self.source = _read(self.path)
         self.own = _checked(lambda: OwnFiles(self.path, self.source))
+        self.own.tell = tell
         self.files = {self.path.name: sha256(self.source).hexdigest(), **self.own.digests,
                       **{key: sha256(Path(place).read_bytes()).hexdigest() for key, place in also.items() if Path(place).is_file()}}
 
-    def run(self) -> tuple[Callable, dict[str, tuple[str, str]], dict[str, str | None]]:
-        """The function, the place and the hash of what the agent has loaded beyond ``files``, and the packages it imports."""
+    def run(self) -> tuple[Callable, dict[str, str | None]]:
+        """The function, and the packages that the agent imports."""
         _checked(self.own.open)
         function = _find(_execute(self.path, self.source, self.name), self.name, self.path)
         _check(function, f"{self.path.name}:{self.name}")
-        more = _checked(lambda: {key: (str(file), sha256(file.read_bytes()).hexdigest()) for key, file in self.own.also_loaded().items()})
-        return function, more, packages(self.own.outside)
+        self.own.look()
+        return function, packages(self.own.outside)
 
 
 # -- a file and a function's name ------------------------------------------------------------------------------------

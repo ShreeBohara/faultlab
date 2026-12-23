@@ -45,7 +45,9 @@ class AgentRefused(Exception):
 class AgentProcess:
     """One process with the agent loaded in it."""
 
-    def __init__(self, file: Path, function: str, also: dict[str, str] | None = None):
+    def __init__(self, file: Path, function: str, also: dict[str, str] | None = None, earlier: dict[str, tuple[str, str]] | None = None):
+        """``also``: the places of files that ``load`` has to compare as well. ``earlier``: what earlier processes have loaded from
+        other folders than the agent's own, such as its ``src/``: module -> its file's name and hash. This one adds to it."""
         ours, theirs = socket.socketpair()
         try:
             self._process = subprocess.Popen(          # -P: this folder is not on the import path; -u: no ``print`` is lost
@@ -57,11 +59,13 @@ class AgentProcess:
         finally:
             theirs.close()
         self._socket, self._writer, self._said_last = ours, None, False
+        self._earlier = {} if earlier is None else earlier
+        self.ran: dict[str, str] = {}                  # what this process has loaded from other folders: name -> hash of what ran
+        self.places: dict[str, str] = {}               # and where these files are
         self._start = {"path": _texts(sys.path), "argv": _texts(sys.argv), "file": str(file), "function": function, "also": also or {}}
 
-    async def load(self, known: dict[str, str] | None = None) -> tuple[dict, dict, dict]:
-        """Have the agent's file run. Gives the hash of each of its files; the places of those that only showed when it ran, such
-        as a helper in a ``src/`` that it opens itself; and the versions of the packages it imports.
+    async def load(self, known: dict[str, str] | None = None) -> tuple[dict, dict]:
+        """Have the agent's file run. Gives the hash of each of its files, and the versions of the packages it imports.
 
         ``known``: the hashes from the first time. If a file has changed since, ``FilesChanged`` comes before any of it runs."""
         self._reader, self._writer = await asyncio.open_connection(sock=self._socket)
@@ -76,9 +80,7 @@ class AgentProcess:
                 if known is not None and files != known:
                     raise FilesChanged(files, known)
                 await self.send({"answers": GO})
-                loaded = await self._step("loaded", ran=True)
-                also = {name: place for name, (place, _) in loaded["loaded"].items()}
-                return {**files, **{name: sha for name, (_, sha) in loaded["loaded"].items()}}, also, loaded["packages"]
+                return files, (await self._step("loaded", ran=True))["loaded"]
         except TimeoutError:
             raise AgentNotReady(f"it was not loaded within {LOAD_SECONDS:.0f} seconds") from None
 
@@ -99,6 +101,19 @@ class AgentProcess:
             pass
 
     async def receive(self) -> dict:
+        """The next message, apart from those that say which file runs. ``FilesChanged`` when an earlier process ran another one."""
+        while "ran" in (message := await self._receive()):
+            match message:
+                case {"ran": str(module), "file": str(name), "place": str(place), "sha256": str(sha)}:
+                    self.ran[name], self.places[name] = sha, place
+                    before = self._earlier.setdefault(module, (name, sha))
+                    if before != (name, sha):
+                        raise FilesChanged({name: sha}, dict([before]))
+                case _:
+                    raise AgentError("AgentProcessFailed", NO_MESSAGE)
+        return message
+
+    async def _receive(self) -> dict:
         reading = asyncio.ensure_future(self._read())
         try:
             while not (await asyncio.wait({reading}, timeout=POLL_SECONDS))[0]:
@@ -162,11 +177,11 @@ class AgentProcess:
 
 
 class FilesChanged(FaultLabError):
-    """A trial would run other code than the plan names, so it does not begin."""
+    """A trial would run other code than the plan names, so it does not begin; or it runs other code than an earlier one."""
 
     def __init__(self, files: dict[str, str], known: dict[str, str]):
         names = sorted(name for name in {*files, *known} if files.get(name) != known.get(name))
-        super().__init__(f"{', '.join(names)[:300]} changed after this agent was loaded, so its trials would not all run the same code. "
+        super().__init__(f"{', '.join(names)[:300]} changed after this agent was loaded, so its trials do not all run the same code. "
                          "Start the program again.")
 
 
@@ -180,13 +195,18 @@ def _texts(entries: list) -> list[str]:
     return [entry for entry in entries if isinstance(entry, str)]
 
 
-def load_once(file: Path, function: str) -> tuple[dict, dict, dict]:
-    """Load the agent in a process that ends at once, to find out before the first trial whether it can be loaded."""
-    process = AgentProcess(file, function)
+def load_once(file: Path, function: str) -> tuple[dict, dict, dict, dict]:
+    """Load the agent in a process that ends at once, to find out before the first trial whether it can be loaded.
+
+    Gives the hash of each of its files; what it loaded from other folders, as ``earlier``; the places of these files; and the
+    versions of the packages it imports."""
+    earlier: dict[str, tuple[str, str]] = {}
+    process = AgentProcess(file, function, earlier=earlier)
 
     async def load():
         try:
-            return await process.load()
+            files, packages = await process.load()
+            return files, earlier, process.places, packages
         finally:
             await process.end()
     other_thread = ThreadPoolExecutor(1)               # the caller may be inside an event loop
@@ -200,14 +220,21 @@ def load_once(file: Path, function: str) -> tuple[dict, dict, dict]:
 
 
 class PathAgent(OwnAgent):
-    """An agent named by its path. Each trial runs in a new process. ``files`` holds the hash of each of its files by its name."""
+    """An agent named by its path. Each trial runs in a new process. The first four values are those of ``load_once``.
 
-    def __init__(self, file: Path, function: str, files: dict[str, str], also: dict[str, str], packages: dict[str, str | None], *,
-                 settings: dict | None, model: str | None):
-        self._file, self._name, self._files, self._also = file, function, files, also
+    Its identity is what showed when it was loaded first. A file from another folder that its function imports shows only in a
+    trial: from then on it is in ``own_files``, and a later trial that loads another one in its place has no result.
+    """
+
+    def __init__(self, file: Path, function: str, files: dict[str, str], earlier: dict[str, tuple[str, str]], also: dict[str, str],
+                 packages: dict[str, str | None], *, settings: dict | None, model: str | None):
+        self._file, self._name, self._also, self._earlier = file, function, also, earlier
+        self._files = {**files, **dict(earlier.values())}                       # compared before anything of a trial runs
+        self._beside = {name: sha for name, sha in files.items() if name != file.name}
+        self._loaded_first = {name: sha for name, sha in self._files.items() if name != file.name}
         self.packages, self.wrong_file = packages, None
         super().__init__(file_name=file.name, function_name=function, file_sha256=files[file.name], settings=settings, model=model,
-                         own_files={name: sha for name, sha in files.items() if name != file.name}, folder=file.parent)
+                         own_files=self._loaded_first, folder=file.parent)
 
     async def act(self, session: TrialSession) -> None:
         brief = BRIEFS.get(session.pack.pack_id)
@@ -215,11 +242,11 @@ class PathAgent(OwnAgent):
             raise ProtocolError(f"No task text is written for {session.pack.pack_id}")
         session.expect_reported_usage()
         bridge = Bridge(session, brief, limits_for(session, brief), folders=self._folders)
-        self.wrong_file = None                         # first: starting the process can fail
-        process, ready = AgentProcess(self._file, self._name, self._also), False
+        self.own_files, self.wrong_file = self._loaded_first, None              # first: starting the process can fail
+        process, ready = AgentProcess(self._file, self._name, self._also, self._earlier), False
         try:
             try:
-                _, _, self.packages = await process.load(self._files)
+                _, self.packages = await process.load(self._files)
             except AgentRefused as refused:
                 if not refused.ran:                    # it could be read when the batch began
                     raise FilesChanged({}, {self._file.name: ""}) from None
@@ -246,6 +273,10 @@ class PathAgent(OwnAgent):
             if ready:
                 _tell(session, "agent_ends")
             bridge.close("The trial has ended")
+            if ready or process.ran:
+                self.own_files = {**self._beside, **process.ran}
+                helpers = {module.partition(".")[0] for module in self._earlier}
+                self.packages = {name: version for name, version in self.packages.items() if name not in helpers}
             await process.end()
 
     @staticmethod

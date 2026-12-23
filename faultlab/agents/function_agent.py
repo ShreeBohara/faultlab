@@ -30,8 +30,9 @@ class OwnAgent(BaseAdapter):
 
     Its identity covers the agent's own file (the version and the digest), the helper files that its code imports, the
     function, the settings given for it, the texts it is shown and this bridge. It does not cover installed packages,
-    environment variables, files the code only opens (such as a prompt in a text file), modules whose name is put together
-    while the agent runs, or the model behind an API. Name what matters of these in ``settings``.
+    environment variables, files the code only opens (such as a prompt in a text file), modules that show only while the agent
+    runs (a name put together there, or an import inside the function from a folder that the agent opens itself), or the model
+    behind an API. Name what matters of these in ``settings``.
 
     What the agent says goes into the record without the folders of the user's computer (see ``folders``).
 

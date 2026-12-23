@@ -8,7 +8,9 @@ import re
 import signal
 import subprocess
 import sys
+import textwrap
 import time
+from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
@@ -400,6 +402,181 @@ def test_a_changed_file_ends_the_trial_before_anything_of_it_runs(trial, tmp_pat
             assert adapter.wrong_file == failure["message"] and not (tmp_path / "ran").exists()
         (tmp_path / name).write_text(text)
     assert events(trial(adapter), "agent_failed")[0]["message"] == "deep tools" and adapter.wrong_file is None
+
+
+# Its helper lies in a ``src/`` that it opens itself. It rewrites the helper after use, which stands for a person who saves the file.
+OPENS_SRC = """
+import importlib, sys
+from pathlib import Path
+SRC = Path(__file__).parent / "src"
+sys.path.insert(0, str(SRC))
+def save(text, name="faultlab_test_deep.py"):
+    (SRC / name).parent.mkdir(exist_ok=True)
+    (SRC / name).write_text(text)
+"""
+HELPER = "D = 1\n"
+
+
+@pytest.fixture
+def opens_src(tmp_path):
+    """The agent of this code, loaded, with ``src/faultlab_test_deep.py`` beside it."""
+    def load(code):
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src/faultlab_test_deep.py").write_text(HELPER)
+        (tmp_path / "my_agent.py").write_text(OPENS_SRC + textwrap.dedent(code))
+        return load_agent(f"{tmp_path / 'my_agent.py'}:agent")
+    return load
+
+
+def digest(text):
+    return sha256(text.encode()).hexdigest()
+
+
+def assert_changed(envelope, adapter, *names):
+    [failure] = events(envelope, "agent_failed")
+    assert (envelope.outcome.execution, envelope.outcome.task, envelope.attempt.terminal_reason) == ("INFRA_ERROR", None, "ADAPTER_ERROR:FilesChanged")
+    assert failure["message"].startswith(f"{', '.join(names)} changed after") and adapter.wrong_file == failure["message"]
+
+
+def test_a_new_package_in_src_that_takes_the_place_of_a_helper_ends_the_trial_before_the_agent_begins(trial, opens_src, tmp_path):
+    adapter = opens_src("""
+        import faultlab_test_deep
+        def agent(task):
+            (SRC / f"began {faultlab_test_deep.D}").touch()
+            raise ValueError
+        """)
+    assert adapter.own_files == {"src/faultlab_test_deep.py": digest(HELPER)}
+    assert events(trial(adapter), "agent_failed")[0]["error_type"] == "ValueError"
+    (tmp_path / "src/faultlab_test_deep").mkdir()
+    (tmp_path / "src/faultlab_test_deep/__init__.py").write_text("D = 99\n")
+    assert_changed(trial(adapter), adapter, "src/faultlab_test_deep.py", "src/faultlab_test_deep/__init__.py")
+    assert adapter.own_files == {"src/faultlab_test_deep/__init__.py": digest("D = 99\n")}
+    assert (tmp_path / "src/began 1").exists() and not (tmp_path / "src/began 99").exists()
+
+
+@pytest.mark.parametrize("end", ["return {}", "raise ValueError", "import os; os._exit(3)"], ids=["a report", "an error", "os._exit"])
+def test_a_helper_that_only_the_function_imports_is_recorded_as_it_ran_and_compared(trial, opens_src, end):
+    adapter = opens_src(f"""
+        def agent(task):
+            import faultlab_test_deep
+            save(f"D = {{faultlab_test_deep.D + 1}}\\n")
+            {end}
+        """)
+    assert adapter.own_files == {} and "faultlab_test_deep" in adapter.packages             # what cannot be known before the first trial
+    first = trial(adapter)
+    assert first.outcome.execution != "INFRA_ERROR" or "FilesChanged" not in first.attempt.terminal_reason
+    assert adapter.own_files == {"src/faultlab_test_deep.py": digest(HELPER)} and adapter.packages == {} and adapter.wrong_file is None
+    for number in (2, 3):                                                                   # each is compared with the first, not the last
+        assert_changed(trial(adapter), adapter, "src/faultlab_test_deep.py")
+        assert adapter.own_files == {"src/faultlab_test_deep.py": digest(f"D = {number}\n")}
+
+
+def test_a_helper_that_only_some_trials_import_is_no_change(trial, opens_src):
+    adapter = opens_src("""
+        def agent(task):
+            turn = len(list(SRC.glob("turn*")))
+            (SRC / f"turn {turn}").touch()
+            if turn % 2: import faultlab_test_deep
+            raise ValueError
+        """)
+    seen = []
+    for _ in range(4):
+        assert [failure["error_type"] for failure in events(trial(adapter), "agent_failed")] == ["ValueError"]
+        seen.append(set(adapter.own_files))
+    assert seen == [set(), {"src/faultlab_test_deep.py"}] * 2
+
+
+@pytest.mark.parametrize("load", ["importlib.reload(faultlab_test_deep)",
+                                  "del sys.modules['faultlab_test_deep']; importlib.invalidate_caches(); import faultlab_test_deep"])
+def test_a_helper_that_changes_within_one_trial_leaves_no_result(trial, opens_src, load):
+    adapter = opens_src(f"""
+        def agent(task):
+            import faultlab_test_deep
+            save("D = 2\\n")
+            {load}
+            return {{}}
+        """)
+    assert_changed(trial(adapter), adapter, "src/faultlab_test_deep.py")
+
+
+def test_a_file_that_the_agent_loads_by_its_place_is_compared_as_well(trial, opens_src, tmp_path):
+    adapter = opens_src("""
+        import importlib.util
+        def agent(task):
+            spec = importlib.util.spec_from_file_location("faultlab_test_by_place", SRC / "faultlab_test_deep.py")
+            sys.modules[spec.name] = module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return {}
+        """)
+    assert events(trial(adapter), "agent_failed") == [] and adapter.own_files == {"src/faultlab_test_deep.py": digest(HELPER)}
+    (tmp_path / "src/faultlab_test_deep.py").write_text("D = 22\n")
+    assert_changed(trial(adapter), adapter, "src/faultlab_test_deep.py")
+
+
+def test_code_that_the_agent_writes_into_the_temporary_folder_is_its_work_and_not_its_own_code(trial, opens_src, tmp_path, monkeypatch):
+    (tmp_path / "temporary").mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "temporary"))
+    adapter = opens_src("""
+        import tempfile, time
+        def agent(task):
+            folder = Path(tempfile.mkdtemp())
+            (folder / "faultlab_test_written.py").write_text(f"T = {time.time()}\\n")
+            sys.path.append(str(folder))
+            import faultlab_test_written
+            raise ValueError(faultlab_test_written.T > 0)
+        """)
+    for _ in range(2):
+        assert events(trial(adapter), "agent_failed")[0]["message"] == "True" and adapter.own_files == {}
+
+
+# -- copies that the agent makes of its process ------------------------------------------------------------------------------------------
+
+LEAVES_A_COPY = {
+    "exits": ("sys.exit(5)", 5, ""), "raises": ("raise ValueError('only in the copy')", 1, "ValueError: only in the copy"),
+    "returns": ("return {'nonsense': 'from the copy'}", 0, ""), "calls a tool": ("task.tools[0]()", 1, "Tools work only in the process that runs the trial"),
+}
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="there is no os.fork here")
+@pytest.mark.parametrize("when", quick(["before", "after", "async"], "before"))
+@pytest.mark.parametrize("how", quick(LEAVES_A_COPY, "exits", "returns"))
+def test_a_copy_of_the_process_does_not_speak_for_the_agent(trial, tmp_path, capfd, how, when):
+    """The copy ends like one in any Python program, with its own exit code and traceback, and the agent can see that. In a copy
+    made inside an event loop, Python itself fails while it closes the loop, on some systems, so there only the verdict counts."""
+    code, status, words = LEAVES_A_COPY[how]
+    source = (EXAMPLES / FILES[ORDERS]).read_text(encoding="utf-8").replace("def agent(task)", "def good(task)")
+    order = ("done = good(task); " if when != "before" else "", "done" if when != "before" else "good(task)")
+    envelope = trial(source + f"""
+import os, sys
+from pathlib import Path
+{'async ' if when == 'async' else ''}def agent(task):
+    {order[0]}copy = os.fork()
+    if copy == 0: {code}
+    Path(__file__).with_name("status").write_text(str(os.waitstatus_to_exitcode(os.waitpid(copy, 0)[1])))
+    return {order[1]}
+""")
+    assert (envelope.outcome.execution, envelope.outcome.task) == ("COMPLETED", "COMPLETED") and events(envelope, "agent_failed") == []
+    printed = capfd.readouterr().err
+    if when != "async":
+        assert (tmp_path / "status").read_text() == str(status) and words in printed and ("Traceback" in printed) == bool(words)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="there is no os.fork here")
+@pytest.mark.parametrize("code, status, words", [("sys.exit(5)", 5, ""), ("raise ValueError('only in the copy')", 1, "ValueError: only in the copy"),
+                                                 ("pass", 0, "")], ids=["exits", "raises", "goes on"])
+def test_a_copy_made_while_the_file_loads_is_not_the_agent_either(trial, tmp_path, capfd, code, status, words):
+    envelope = trial(f"""
+import os, sys
+from pathlib import Path
+copy = os.fork()
+if copy == 0: {code}
+else: Path(__file__).with_name("status").write_text(str(os.waitstatus_to_exitcode(os.waitpid(copy, 0)[1])))
+def agent(task): raise RuntimeError("the agent itself")
+""")
+    [failure] = events(envelope, "agent_failed")
+    printed = capfd.readouterr().err
+    assert failure["message"] == "the agent itself" and (tmp_path / "status").read_text() == str(status)
+    assert words in printed and ("Traceback" in printed) == bool(words) and "AgentLoadError" not in printed
 
 
 def test_a_file_that_fails_to_load_only_in_a_trial_is_the_agents_failure(trial):

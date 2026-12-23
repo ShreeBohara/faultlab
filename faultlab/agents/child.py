@@ -27,7 +27,13 @@ class Line:
         self._lock, self._answers = threading.Lock(), {}
         self._process, self._number, self._ending = os.getpid(), 0, False
 
+    def in_a_copy(self) -> bool:
+        """Whether this is a copy that the agent made with ``os.fork``. A copy has no part in the trial."""
+        return os.getpid() != self._process
+
     def send(self, message: dict) -> None:
+        if self.in_a_copy():
+            return
         body = json.dumps(message).encode()
         with self._lock:
             try:
@@ -62,7 +68,7 @@ class Line:
 
     def wait_if_ending(self) -> None:
         """Python ends the listening thread with itself, but then nobody would end what the agent has started."""
-        if self._ending and os.getpid() == self._process:
+        if self._ending and not self.in_a_copy():
             time.sleep(2 * GRACE_SECONDS)
 
     def expect(self, number: int):
@@ -74,7 +80,7 @@ class Line:
     # -- what a tool asks for ----------------------------------------------------------------------------
 
     def _ask(self, message: dict):
-        if os.getpid() != self._process:
+        if self.in_a_copy():
             raise RuntimeError("Tools work only in the process that runs the trial, not in one started from it")
         with self._lock:
             self._number += 1
@@ -119,20 +125,28 @@ def main() -> None:
     from faultlab.agents.folders import Folders
     line.send({"python": "runs"})                      # what fails before this is the lab's failure, and after it the agent's
     try:
-        agent = loading.LoadHere(start["file"], start["function"], start["also"])
+        agent = loading.LoadHere(start["file"], start["function"], start["also"], lambda module, name, place, sha: line.send(
+            {"ran": module, "file": name, "place": str(place), "sha256": sha}))
         folders = Folders(agent.path.parent)           # as they are before the agent can change them
         line.send({"files": agent.files})
         go.result()                                    # nothing of the agent runs before the lab has compared the hashes
-        function, more, packages = agent.run()
+        function, packages = agent.run()
+        failed = None
     except loading.AgentLoadError as error:
+        failed = error
+    if line.in_a_copy():                               # it ends as in any program: with its own error, or when the file has run
+        if failed is None or failed.__cause__ is None:
+            return
+        raise failed.__cause__
+    if failed is not None:
         import traceback
-        trace = "".join(traceback.format_exception(error.__cause__)) if error.__cause__ else ""
-        return line.send({"refused": str(error), "trace": trace})
-    line.send({"loaded": more, "packages": packages})
-    run(line, function, trial.result(), folders)
+        trace = "".join(traceback.format_exception(failed.__cause__)) if failed.__cause__ else ""
+        return line.send({"refused": str(failed), "trace": trace})
+    line.send({"loaded": packages})
+    run(line, function, trial.result(), folders, agent.own.look)
 
 
-def run(line: Line, function, trial: dict, folders) -> None:
+def run(line: Line, function, trial: dict, folders, look) -> None:
     import asyncio
     import inspect
     from faultlab.agents.briefs import BRIEFS
@@ -142,6 +156,9 @@ def run(line: Line, function, trial: dict, folders) -> None:
     line.brief = BRIEFS[trial["pack_id"]]
 
     def done(result) -> None:
+        if line.in_a_copy():
+            return
+        look()
         report, problem = sealable(*recordable(result), folders, load_pack(trial["pack_id"]).report_model)
         line.send({"report": report, "problem": problem})
 
@@ -152,6 +169,9 @@ def run(line: Line, function, trial: dict, folders) -> None:
         result = function(Task(line.brief, trial["intent"], trial["limits"], line))
         asyncio.run(wait(result)) if inspect.isawaitable(result) else done(result)
     except BaseException as error:                     # also SystemExit: it is the agent that ended here
+        if line.in_a_copy():
+            raise
+        look()
         failure = agent_error(error, folders=folders)
         line.send({"error": [failure.error_type, failure.message, failure.where]})
 

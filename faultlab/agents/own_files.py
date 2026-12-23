@@ -2,7 +2,8 @@
 
 ``OwnFiles`` is for an agent named by its path. It works in the agent's own process: it reads the import statements, finds the
 files they mean beside the agent, and makes sure that each name brings the file that was read and hashed, also when the import
-runs much later. ``FilesPythonFinds`` is for an agent given as a function: its helpers are the files Python finds, wherever they
+runs much later. What the agent loads from other folders, such as a ``src/`` that it opens itself, shows only when it runs: each such
+file is told to the lab at that moment. ``FilesPythonFinds`` is for an agent given as a function: its helpers are the files Python finds, wherever they
 lie. Python keeps one module per name in a program, so two such agents, each with its own ``tools.py``, would silently share
 one of the two. That is refused.
 
@@ -24,7 +25,8 @@ import importlib.util
 import os
 from pathlib import Path
 import sys
-from typing import Any
+import tempfile
+from typing import Any, Callable
 import warnings
 
 import faultlab
@@ -90,6 +92,11 @@ class OwnFiles(_Files):
     """The files of the one agent of this process. On ``sys.meta_path`` it answers for their names."""
 
     shadowed: str | None = None                        # an installed module with the agent file's name
+    tell: Callable[[str, str, Path, str], None]        # is given each file from another folder that runs: module, name, place, sha256
+
+    def __init__(self, path: Path, source: bytes):
+        super().__init__(path, source)
+        self._told: set[str] = set()
 
     @property
     def digests(self) -> dict[str, str]:
@@ -140,39 +147,71 @@ class OwnFiles(_Files):
         if all(_folder(entry) != self.base for entry in sys.path):
             sys.path.append(str(self.base))
 
-    def also_loaded(self) -> dict[str, Path]:
-        """The files that the agent has loaded from other folders, such as a ``src/`` that it opens itself."""
-        found = {}
+    def look(self) -> None:
+        """Tell of the files that came without ``find_spec``: compiled ones, and those that the agent loads by their place. Their
+        content is read only now."""
         for name, module in sys.modules.copy().items():
             file = _what_is_loaded(module, read=False)[0]
-            if file is not None and name not in self.files and file != self.path and \
-                    not (_is_installed(file.parent) or _is_pythons_or_faultlabs(file.parent)) and _is_file(file):
-                self.outside.discard(name.partition(".")[0])
-                found[file.relative_to(self.base).as_posix() if file.is_relative_to(self.base) else name] = file
-        return found
+            if file is not None and name not in self.files and name not in self._told and self._is_the_agents(file):
+                try:
+                    self._ran(name, file, file.read_bytes())
+                except OSError:
+                    pass                               # it was removed a moment ago
+
+    def _ran(self, name: str, file: Path, source: bytes) -> None:
+        self._told.add(name)
+        self.outside.discard(name.partition(".")[0])
+        self.tell(name, file.relative_to(self.base).as_posix() if file.is_relative_to(self.base) else name, file, sha256(source).hexdigest())
+
+    def _is_the_agents(self, file: Path) -> bool:
+        """Not what an agent writes into the folder for temporary files and imports from there: that is its work, and not its code."""
+        temporary = _temporary_folder()
+        return file != self.path and not (_is_installed(file.parent) or _is_pythons_or_faultlabs(file.parent)) and _is_file(file) and \
+            (temporary is None or not file.resolve().is_relative_to(temporary) or self.base.is_relative_to(temporary))
 
     def find_spec(self, name: str, path: Any = None, target: Any = None) -> importlib.machinery.ModuleSpec | None:
         if name == self.shadowed:
             return self._elsewhere(name)
         if name not in self.files:
-            return None
+            return self._from_another_folder(name, path, target)
         file, source = self.files[name]
         return importlib.util.spec_from_file_location(name, file, loader=_AsRead(name, file, source),
                                                       submodule_search_locations=[str(file.parent)] if file.name == "__init__.py" else None)
 
 
-class _AsRead(importlib.machinery.SourceFileLoader):
-    """Runs exactly the bytes that were read and hashed, even if the file has been edited since."""
+    def _from_another_folder(self, name: str, path: Any, target: Any) -> importlib.machinery.ModuleSpec | None:
+        """What Python's other finders find. If it is a file of the agent, exactly what is read here runs, and is told when it does."""
+        finders = sys.meta_path.copy()
+        for finder in finders[finders.index(self) + 1:]:
+            spec = finder.find_spec(name, path, target) if hasattr(finder, "find_spec") else None
+            if spec is not None:
+                break
+        else:
+            return None
+        if type(spec.loader) is importlib.machinery.SourceFileLoader and self._is_the_agents(file := Path(spec.loader.path)):
+            try:
+                source = file.read_bytes()
+            except OSError:
+                return spec                            # Python itself will say so
+            spec.loader = _AsRead(name, spec.loader.path, source, lambda: self._ran(name, file, source))
+        return spec
 
-    def __init__(self, name: str, file: Path, source: bytes):
+
+class _AsRead(importlib.machinery.SourceFileLoader):
+    """Runs exactly the bytes that were read and hashed, even if the file has been edited since. ``runs`` is called just before."""
+
+    def __init__(self, name: str, file: Path | str, source: bytes, runs: Callable[[], None] = lambda: None):
         super().__init__(name, str(file))
-        self.source = source
+        self.source, self.runs = source, runs
 
     def path_stats(self, path):
         raise OSError("not from the cache")
 
     def get_data(self, path):
-        return self.source if str(path) == self.path else super().get_data(path)
+        if str(path) != self.path:
+            return super().get_data(path)
+        self.runs()
+        return self.source
 
 
 class FilesPythonFinds(_Files):
@@ -403,6 +442,14 @@ def _is_installed(folder: Path) -> bool:
 @functools.lru_cache(maxsize=4096)
 def _is_pythons_or_faultlabs(folder: Path) -> bool:
     return any(place.is_relative_to(other) for place in (folder, folder.resolve()) for other in _NOT_THE_AGENTS)
+
+
+@functools.lru_cache(maxsize=1)
+def _temporary_folder() -> Path | None:
+    try:
+        return Path(tempfile.gettempdir()).resolve()
+    except OSError:
+        return None
 
 
 def _read(path: Path, loader: Any = None) -> bytes:
