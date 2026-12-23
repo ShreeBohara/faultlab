@@ -4,7 +4,9 @@ from concurrent.futures import ThreadPoolExecutor
 import contextvars
 import gc
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import sqlite3
+import sys
 import threading
 import time
 
@@ -33,8 +35,8 @@ def trials(tmp_path):
             attempt = TrialAttempt(attempt_id=f"trial-{next(count)}", plan_hash=plan_hash(plan), lifecycle="READY")
             return worker.run(plan, attempt, adapter)
 
-        def run(agent, number, wall=60, together=False):
-            adapter = load_agent(agent, settings={"test": True})
+        def run(agent, number, wall=60, together=False, settings={"test": True}):
+            adapter = agent if hasattr(agent, "act") else load_agent(agent, settings=settings)
 
             async def main():
                 if together:
@@ -52,6 +54,15 @@ def trials(tmp_path):
 def patient(monkeypatch):
     """For tests of something else: an agent that can be stopped keeps its runner, however busy this machine is."""
     monkeypatch.setattr("faultlab.agents.runner.PATIENCE_SECONDS", 60)
+
+
+@pytest.fixture
+def clean_imports():
+    path, finders, modules = list(sys.path), list(sys.meta_path), set(sys.modules)
+    yield
+    sys.path[:], sys.meta_path[:] = path, finders
+    for name in set(sys.modules) - modules:
+        del sys.modules[name]
 
 
 def events(envelope, kind):
@@ -383,6 +394,51 @@ def test_after_a_normal_end_leftover_tasks_run_on(trials):
         return REPORT
     first, second = trials(agent, 2)
     assert healthy(first) and healthy(second) and not events(second, "earlier_tasks_stopped") and len(beats) > before[1] + 2
+
+
+# -- a helper of another agent, noticed only when it has run --------------------------------------------------------------------------
+
+LATE = """
+import time
+def agent(task):
+    name = "faultlab_test_" + "tools"
+    helper = __import__(name)
+    if helper.NAME == "SLOW":
+        time.sleep(600)
+    return {report}
+"""
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_a_trial_that_ran_another_agents_helper_does_not_count(trials, tmp_path, clean_imports, slow):
+    """The names are put together while the agent runs, so nothing shows it before. ``b`` runs first and gets the file of ``a``."""
+    for folder in "ab":
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "faultlab_test_tools.py").write_text(f"NAME = {'SLOW' if slow else folder!r}\nWHERE = {folder!r}\n")
+        (tmp_path / folder / "my_agent.py").write_text(LATE.replace("{report}", json.dumps(REPORT)))
+    load_agent(f"{tmp_path / 'a' / 'my_agent.py'}:agent")
+    envelopes = trials(f"{tmp_path / 'b' / 'my_agent.py'}:agent", 3, wall=[3 if slow else 60, 60, 60], settings=None)
+    assert sys.modules["faultlab_test_tools"].WHERE == "a"
+    for envelope in envelopes:                                                 # the later ones do not even start: nothing is spent on them
+        [failure] = events(envelope, "agent_failed")
+        assert envelope.attempt.terminal_reason == "ADAPTER_ERROR:AgentError" and envelope.outcome.execution == "INFRA_ERROR"
+        assert "a/faultlab_test_tools.py" in failure["message"] and "b/faultlab_test_tools.py" in failure["message"]
+        assert "two separate commands" in failure["message"] and str(tmp_path) not in envelope.model_dump_json()
+
+
+def test_a_helper_edited_after_loading_a_function_is_named(trials, tmp_path, clean_imports):
+    """Python reads it only in the first trial; the identity holds what it was at loading."""
+    (tmp_path / "faultlab_test_tools.py").write_text("NAME = 1\n")
+    (tmp_path / "faultlab_test_agent.py").write_text(f"def agent(task):\n    import faultlab_test_tools\n    return {json.dumps(REPORT)}\n")
+    sys.path.insert(0, str(tmp_path))
+    from faultlab_test_agent import agent
+    adapter = load_agent(agent)
+    assert healthy(trials(adapter, 1)[0])
+    del sys.modules["faultlab_test_tools"]
+    adapter = load_agent(agent)
+    (tmp_path / "faultlab_test_tools.py").write_text("NAME = 2\n")
+    [failure] = events(trials(adapter, 1)[0], "agent_failed")
+    assert "has changed since" in failure["message"]
 
 
 # -- what is left over from an earlier trial ------------------------------------------------------------------------------------------

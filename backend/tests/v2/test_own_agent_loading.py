@@ -1,6 +1,7 @@
 """Loading a user's agent: the file they name, its neighbours, its identity, and a clear message when it cannot work."""
 import functools
 from hashlib import sha256
+import importlib
 from pathlib import Path
 import re
 import subprocess
@@ -283,8 +284,138 @@ def test_a_function_brings_its_helpers_into_its_identity_too(tmp_path, monkeypat
     monkeypatch.syspath_prepend(str(tmp_path))
     from faultlab_test_package.agent import agent
     adapter = load_agent(agent)
-    assert sorted(adapter.own_files) == ["faultlab_test_package/__init__.py", "faultlab_test_package/more.py", "faultlab_test_package/words.py"]
+    assert sorted(adapter.own_files) == ["faultlab_test_package", "faultlab_test_package.more", "faultlab_test_package.words"]
     assert adapter.function(None) == "one!"
+
+
+# -- a function: its helpers are the files Python finds, wherever they lie ------------------------------------------------------------
+
+def digest_of(path):
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def imported(*folders, module="faultlab_test_agent"):
+    """The agent of ``module``, imported as a test would, with ``folders`` first on Python's search path."""
+    sys.path[:0] = [str(folder) for folder in folders]
+    importlib.invalidate_caches()
+    return importlib.import_module(module).agent
+
+
+@pytest.mark.parametrize("code", [TOP, INSIDE, BY_NAME])
+def test_a_functions_identity_names_the_helper_that_python_runs(tmp_path, code):
+    """As in a project with src/ and tests/, where both have a file of that name and tests/ comes first."""
+    write(tmp_path / "src", "faultlab_test_agent.py", code)
+    beside = write(tmp_path / "src", "faultlab_test_tools.py", "NAME = 'beside the agent'\n")
+    first = write(tmp_path / "tests", "faultlab_test_tools.py", "NAME = 'first on the path'\n")
+    adapter = load_agent(imported(tmp_path / "tests", tmp_path / "src"))
+    assert adapter.function(None) == "first on the path" and digest_of(beside) != digest_of(first)
+    assert adapter.own_files == {"faultlab_test_tools": digest_of(first)}
+
+
+def test_two_functions_in_two_folders_may_use_the_same_helper(tmp_path):
+    write(tmp_path / "src", "faultlab_test_tools.py", "NAME = 'src'\n")
+    write(tmp_path / "src", "faultlab_test_agent.py", INSIDE)
+    write(tmp_path / "tests", "faultlab_test_other.py", INSIDE)
+    one = load_agent(imported(tmp_path / "tests", tmp_path / "src", module="faultlab_test_other"))
+    two = load_agent(imported())
+    assert one.function(None) == two.function(None) == "src" and one.own_files == two.own_files != {}
+
+
+def test_code_in_another_folder_belongs_to_a_functions_identity(tmp_path):
+    """An agent in tests/ that only calls the project in src/; each identity from a program of its own."""
+    write(tmp_path / "tests", "faultlab_test_agent.py", "from faultlab_test_project.core import run\ndef agent(task): return run()\n")
+    write(tmp_path / "src" / "faultlab_test_project", "__init__.py", "")
+    write(tmp_path / "src" / "faultlab_test_project", "core.py", "import json, pytest, faultlab.core\nfrom . import deep\ndef run(): return deep.X\n")
+
+    def identity(value):
+        write(tmp_path / "src" / "faultlab_test_project", "deep.py", f"X = {value}\n")
+        done = subprocess.run([sys.executable, "-c", "from faultlab.agents import load_agent; from faultlab_test_agent import agent; a = load_agent(agent); "
+                               "print(sorted(a.own_files)); print(a.manifest().model_dump_json())"], capture_output=True, text=True, timeout=60,
+                              env={"PYTHONPATH": f"{ROOT}:{tmp_path / 'tests'}:{tmp_path / 'src'}", "PATH": "/usr/bin:/bin"})
+        assert done.returncode == 0, done.stderr
+        assert str(tmp_path) not in done.stdout
+        return done.stdout.splitlines()
+    names, first = identity(1)
+    assert names == "['faultlab_test_project', 'faultlab_test_project.core', 'faultlab_test_project.deep']"
+    assert identity(1) == [names, first] and identity(2)[1] != first
+
+
+def test_naming_a_functions_helpers_runs_none_of_them(tmp_path):
+    write(tmp_path / "faultlab_test_kit", "__init__.py", "raise RuntimeError('this ran')\n")
+    write(tmp_path / "faultlab_test_kit", "deep.py", "raise RuntimeError('this ran')\n")
+    write(tmp_path, "faultlab_test_agent.py", "def agent(task):\n    import faultlab_test_kit.deep\n")
+    adapter = load_agent(imported(tmp_path))
+    assert sorted(adapter.own_files) == ["faultlab_test_kit", "faultlab_test_kit.deep"] and "faultlab_test_kit" not in sys.modules
+
+
+def test_an_installed_agent_counts_its_own_package_only(tmp_path):
+    site = tmp_path / "site-packages"
+    write(site / "faultlab_test_package", "__init__.py", "")
+    write(site / "faultlab_test_package", "words.py", "WORD = 'one'\n")
+    write(site / "faultlab_test_package", "agent.py", "import faultlab_test_other\nfrom .words import WORD\ndef agent(task): return WORD\n")
+    write(site, "faultlab_test_other.py", "")
+    adapter = load_agent(imported(site, module="faultlab_test_package.agent"))
+    assert sorted(adapter.own_files) == ["faultlab_test_package", "faultlab_test_package.words"]
+
+
+def test_a_function_never_gets_a_file_of_an_agent_given_by_its_path(tmp_path):
+    """Without the first agent in the program, the function would get its own helper, or none."""
+    one, two = two_versions(tmp_path, INSIDE)
+    load_agent(f"{one}:agent")
+    write(tmp_path / "b", "faultlab_test_agent.py", INSIDE)
+    with pytest.raises(AgentLoadError, match="two separate commands"):
+        load_agent(imported(tmp_path / "b"))
+    write(tmp_path / "c", "faultlab_test_third.py", INSIDE)
+    with pytest.raises(AgentLoadError, match="two separate commands"):
+        del sys.modules["faultlab_test_agent"]
+        sys.path.remove(str(tmp_path / "b"))
+        load_agent(imported(tmp_path / "c", module="faultlab_test_third"))
+
+
+# -- helpers whose names the text does not show ------------------------------------------------------------------------------------
+
+PLUGINS = """
+    import importlib
+    from pathlib import Path
+    TOOLS = [importlib.import_module(f"faultlab_test_plug.{file.stem}") for file in (Path(__file__).parent / "faultlab_test_plug").glob("[a-z]*.py")]
+    def agent(task): return TOOLS[0].NAME
+"""
+STAR = """
+    from faultlab_test_plug import *
+    def agent(task): return search.NAME
+"""
+ALIAS = """
+    from importlib import import_module as load
+    NAME = load("faultlab_test_plug.search").NAME
+    def agent(task): return NAME
+"""
+
+
+@pytest.mark.parametrize("code", [PLUGINS, STAR, ALIAS])
+def test_a_helper_of_another_agent_is_noticed_when_it_was_loaded(tmp_path, code):
+    agents = []
+    for folder in "ab":
+        write(tmp_path / folder / "faultlab_test_plug", "__init__.py", "__all__ = ['search']\n")
+        write(tmp_path / folder / "faultlab_test_plug", "search.py", f"NAME = {folder!r}\n")
+        agents.append(write(tmp_path / folder, "my_agent.py", code))
+    first, before = load_agent(f"{agents[0]}:agent"), None
+    before = list(sys.path), list(sys.meta_path), set(sys.modules)
+    with pytest.raises(AgentLoadError) as caught:
+        load_agent(f"{agents[1]}:agent")
+    for folder in "ab":
+        assert str(tmp_path / folder / "faultlab_test_plug" / "search.py") in str(caught.value)
+    assert "two separate commands" in str(caught.value) and first.function(None) == "a"
+    assert (list(sys.path), list(sys.meta_path), set(sys.modules)) == before
+
+
+def test_the_way_out_fits_who_owns_the_other_file(tmp_path, monkeypatch):
+    write(tmp_path / "mine", "faultlab_test_tools.py", "NAME = 'mine'\n")
+    monkeypatch.syspath_prepend(str(tmp_path / "mine"))
+    importlib.import_module("faultlab_test_tools")
+    one, _ = two_versions(tmp_path, INSIDE)
+    with pytest.raises(AgentLoadError, match="Rename one of the two files") as caught:
+        load_agent(f"{one}:agent")
+    assert "two agents" not in str(caught.value) and "commands" not in str(caught.value)
 
 
 @pytest.mark.parametrize("line", ["from .words import WORD", "from faultlab_test_package.words import WORD"])

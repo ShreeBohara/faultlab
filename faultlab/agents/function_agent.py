@@ -12,6 +12,7 @@ import weakref
 
 from faultlab.adapters.base import AdapterSpec, BaseAdapter
 from faultlab.agents.briefs import BRIEFS
+from faultlab.agents.own_files import Clash, OwnFiles
 from faultlab.agents.runner import TASKS_STOPPED, Job, Runner, Runners
 from faultlab.agents.task import MAX_REFUSED_CALLS, STALE_TOOL, TRIAL, Bridge, Task, TrialOver, agent_error, limits_for
 from faultlab.core import content_hash, tree_digest
@@ -25,17 +26,18 @@ _LABEL = re.compile(r"obs-([1-9][0-9]{0,3})\Z")
 class FunctionAgent(BaseAdapter):
     """Build one with ``faultlab.agents.load_agent``.
 
-    Its identity covers the agent's own file (the version and the digest), the files beside it that its code imports, the
+    Its identity covers the agent's own file (the version and the digest), the helper files that its code imports, the
     function, the settings given for it, the texts it is shown and this bridge. It does not cover installed packages,
     environment variables, files the code only opens (such as a prompt in a text file), modules whose name is put together
     while the agent runs, or the model behind an API. Name what matters of these in ``settings``.
     """
 
-    def __init__(self, function: Callable, *, file_name: str, function_name: str, file_sha256: str, own_files: dict[str, str] | None = None,
+    def __init__(self, function: Callable, *, file_name: str, function_name: str, file_sha256: str, own: OwnFiles | None = None,
                  settings: dict | None = None, model: str | None = None):
         self.function, self._digest, self._runners = function, file_sha256, Runners()
         self._open: set[Bridge] = set()                # the trials of this agent that are running now
-        self.own_files = dict(own_files or {})         # each file beside the agent's that its code imports, and its sha256
+        self._own = own
+        self.own_files = own.digests if own else {}    # each helper file that the agent's code imports, and its sha256
         weakref.finalize(self, self._runners.close).atexit = False
         identity = {"file_sha256": file_sha256, "own_files": self.own_files, "function": function_name, "settings": settings or {},
                     "bridge": tree_digest(Path(__file__).parent), "max_refused_calls": MAX_REFUSED_CALLS}
@@ -54,6 +56,7 @@ class FunctionAgent(BaseAdapter):
         if brief is None:
             raise ProtocolError(f"No task text is written for {session.pack.pack_id}")
         session.expect_reported_usage()
+        self._check_files(session)                     # before anything is spent on a trial that could not count
         limits = limits_for(session, brief)
         bridge = Bridge(session, brief, limits, self._open)
         run = _Run(self.function, Task(brief, session.intent, limits, bridge), bridge)
@@ -68,12 +71,26 @@ class FunctionAgent(BaseAdapter):
             cut_off = bridge.used_old_tool
             session.agent_failed(error)
             raise
+        except (asyncio.CancelledError, Exception):    # the lab ended it; a stop stays a stop, whatever is raised here
+            self._check_files(session)
+            raise
         finally:
             self._open.discard(bridge)
             bridge.close("The trial has ended")
             run.stop(cut_off)
             self._runners.finished(job, cut_off)
+        self._check_files(session)
         session.submit(_with_evidence_ids(report, session) if brief.cites_evidence_ids else report, problem)
+
+    def _check_files(self, session: TrialSession) -> None:
+        """A trial in which the agent may have run another agent's helper is not a result of this agent. It ends like a crash."""
+        try:
+            if self._own is not None:
+                self._own.look()
+        except Clash as clash:
+            error = AgentError("WrongHelperFile", clash.short)
+            session.agent_failed(error)
+            raise error from None
 
 
 class _Run:
