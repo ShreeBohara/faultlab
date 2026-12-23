@@ -49,8 +49,8 @@ class Settings:
     faultlab_model_call_cap: int = 6000
     faultlab_token_cap: int = CAMPAIGN_TOKEN_LIMIT
     faultlab_dollar_cap: float = 100.0
-    # Negative rates mean unverified. Explicit short provider checks use
-    # require_wandb(); campaign admission additionally requires a priced bound.
+    # Negative rates mean unverified. Every call needs a priced bound, smoke checks
+    # included (app.providers.admission); require_wandb() checks credentials only.
     faultlab_input_dollars_per_million: float = -1.0
     faultlab_output_dollars_per_million: float = -1.0
     faultlab_pricing_model: str = ''
@@ -59,6 +59,7 @@ class Settings:
     faultlab_lab_input_dollars_per_million: float = -1.0
     faultlab_lab_output_dollars_per_million: float = -1.0
     faultlab_lab_pricing_model: str = ''
+    faultlab_lab_pricing_verified: bool = False
     faultlab_reasoning_input_dollars_per_million: float = -1.0
     faultlab_reasoning_output_dollars_per_million: float = -1.0
     faultlab_reasoning_pricing_model: str = ''
@@ -264,48 +265,72 @@ class Settings:
         """Use one verified model/rate selection for admission and frozen records.
 
         Explicit FAULTLAB_*_DOLLARS_PER_MILLION settings win; otherwise the dated pricing
-        table supplies verified, fresh rates for the role's provider:model reference.
+        table supplies verified, fresh rates for the role's provider:model reference. A rate of
+        zero is no price, because its calls would pass a full month's cap; only a model on this
+        machine may be free.
         """
         from app.providers.pricing import PricingTableError, table_rates
         try:
             explicit = self._explicit_rates_for_role(role)
             if explicit is not None:
                 return explicit
-            ref = self.model_ref_for_role(role)
-            table = Path(self.faultlab_pricing_table) if self.faultlab_pricing_table else None
-            if ref.provider == 'claude-code':
-                # Shadow pricing: a subscription call costs no money, but it is bounded, capped and recorded at the
-                # API price of the same model so holds, caps and read-outs keep their meaning (docs/providers.md).
-                return table_rates(f'anthropic:{ref.model_id}', path=table, allow_stale=self.faultlab_allow_stale_prices)
-            return table_rates(ref.ref, path=table, allow_stale=self.faultlab_allow_stale_prices)
+            rates = table_rates(self.pricing_ref_for_role(role), path=self.pricing_table_path,
+                                allow_stale=self.faultlab_allow_stale_prices)
+            return rates if rates is not None and self._is_a_price(role, rates) else None
         except (PricingTableError, ValueError):
             # UnknownProviderError and ConfigurationError are ValueErrors: an unpriceable role has no bound.
             return None
 
-    def _explicit_rates_for_role(self, role: str) -> tuple[float, float] | None:
-        """The FAULTLAB_*_DOLLARS_PER_MILLION selections of earlier campaigns, matched by canonical name."""
+    @property
+    def pricing_table_path(self) -> Path | None:
+        """The operator's own pricing table, or None for the shipped one."""
+        return Path(self.faultlab_pricing_table) if self.faultlab_pricing_table else None
+
+    def pricing_ref_for_role(self, role: str) -> str:
+        """The pricing-table entry that prices a role's model.
+
+        Shadow pricing: a subscription call costs no money, but it is bounded, capped and recorded at the
+        API price of the same model so holds, caps and read-outs keep their meaning (docs/providers.md).
+        """
+        ref = self.model_ref_for_role(role)
+        return f'anthropic:{ref.model_id}' if ref.provider == 'claude-code' else ref.ref
+
+    def _is_a_price(self, role: str, rates: tuple[float, float]) -> bool:
         import math
+        from app.providers.catalog import runs_on_this_machine
+        if not all(math.isfinite(rate) and rate >= 0 for rate in rates):
+            return False
+        return all(rate > 0 for rate in rates) or runs_on_this_machine(self.model_ref_for_role(role), self)
+
+    def _explicit_rates_for_role(self, role: str) -> tuple[float, float] | None:
+        """The FAULTLAB_*_DOLLARS_PER_MILLION selections of earlier campaigns, matched by canonical name.
+
+        They carry no date: whoever sets a group's verified flag vouches for its rates.
+        """
         model=self.model_for_role(role)
         canonical=self._canonical_model_name
         actor_rates=(self.faultlab_input_dollars_per_million,self.faultlab_output_dollars_per_million)
         if model==canonical(self.wandb_model):
             return actor_rates if (self.faultlab_pricing_verified and canonical(self.faultlab_pricing_model)==model
-                and all(math.isfinite(v) and v>=0 for v in actor_rates)) else None
+                and self._is_a_price(role,actor_rates)) else None
         reasoning_rates=(self.faultlab_reasoning_input_dollars_per_million,self.faultlab_reasoning_output_dollars_per_million)
         lab_rates=(self.faultlab_lab_input_dollars_per_million,self.faultlab_lab_output_dollars_per_million)
         if (self.faultlab_reasoning_pricing_verified and canonical(self.faultlab_reasoning_pricing_model)==model
-                and all(math.isfinite(v) and v>=0 for v in reasoning_rates)):
+                and self._is_a_price(role,reasoning_rates)):
             return reasoning_rates
-        if (canonical(self.faultlab_lab_model)==model and canonical(self.faultlab_lab_pricing_model)==model
-                and all(math.isfinite(v) and v>=0 for v in lab_rates)):
+        if (self.faultlab_lab_pricing_verified and canonical(self.faultlab_lab_model)==model
+                and canonical(self.faultlab_lab_pricing_model)==model and self._is_a_price(role,lab_rates)):
             return lab_rates
         return None
 
     def per_call_dollar_bound_for_role(self, role: str) -> float | None:
         """Worst-case dollars for one admitted call of this role, from its verified rates."""
         rates = self.model_rates_for_role(role)
-        if rates is None:
-            return None
+        return None if rates is None else self.call_dollar_bound(rates)
+
+    @staticmethod
+    def call_dollar_bound(rates: tuple[float, float]) -> float:
+        """Worst-case dollars for one call at these rates: the full input and output token limits."""
         caps = CampaignBudget()
         return (caps.input_tokens_per_call * rates[0] + caps.output_tokens_per_call * rates[1]) / 1000000
 

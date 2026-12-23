@@ -118,6 +118,9 @@ class PackActorAdapter(BaseAdapter):
                     generation = await self.provider.complete(call_messages, role="actor", max_output_tokens=MAX_OUTPUT_TOKENS,
                                                               timeout_seconds=self.turn_timeout_seconds, response_contract=None)
                     break
+                except asyncio.CancelledError:                     # Ctrl-C or the wall cap: this call may have been charged
+                    session.account(dollars=None)
+                    raise
                 except runtime.RuntimeProviderError as error:
                     if error.generation is not None:
                         session.account(input_tokens=error.generation.input_tokens or 0, output_tokens=error.generation.output_tokens or 0,

@@ -15,7 +15,8 @@ as tool results rather than in a per-turn message. What is the same: one report 
 model-call, token and dollar accounting on the session, and the cap on model calls (``max_turns``).
 
 Money: the session is charged the API-equivalent cost of each turn (the ``anthropic:<model>`` entry of
-the pricing table), the lab's shadow price for subscription channels; no API key reaches the CLI. The
+the pricing table), the lab's shadow price for subscription channels, and an adapter without such a price
+cannot be built; no API key reaches the CLI. The
 CLI runs with no setting sources, no built-in tools, no other MCP servers and an empty working
 directory, so nothing from the owner's machine leaks into the agent's context.
 """
@@ -25,6 +26,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -105,16 +107,26 @@ def scrubbed_environment():
         os.environ.update(removed)
 
 
-def shadow_rates(model: str) -> tuple[float, float] | None:
-    """The API price of the same model from the lab's verified table; None when it is not priced."""
+def session_rates(model: str, rates: tuple[float, float] | None = None) -> tuple[float, float]:
+    """The API price a Claude Code session is charged at, or a ValueError: no session runs without one.
+
+    ``rates`` is the price a command already checked against the owner's settings. Without it the lab's shipped
+    table must hold a verified, current price for ``anthropic:<model>``.
+    """
+    if rates is not None:
+        rates = tuple(rates)
+        if len(rates) != 2 or not all(math.isfinite(rate) and rate > 0 for rate in rates):
+            raise ValueError(f"Refused: the rates for {model} must be two positive dollar amounts per million tokens. Nothing was started.")
+        return rates
     backend = Path(__file__).resolve().parents[2] / "backend"
     if str(backend) not in sys.path and (backend / "app").is_dir():
         sys.path.append(str(backend))
-    try:
-        from app.providers.pricing import table_rates
-        return table_rates(f"anthropic:{model}")
-    except Exception:
-        return None
+    from app.providers.pricing import describe
+    found = describe(f"anthropic:{model}")
+    if found["status"] != "priced":
+        raise ValueError(f"Refused: no dollar bound for a Claude Code session: anthropic:{model} is {found['status']}, {found['reason']}. "
+                         "Nothing was started. docs/providers.md says how to price a model.")
+    return session_rates(model, (found["input_per_million"], found["output_per_million"]))
 
 
 def _sdk():
@@ -136,7 +148,7 @@ class ClaudeAgentAdapter(BaseAdapter):
         if not model.strip():
             raise ValueError("The Claude Agent adapter needs a model id, e.g. claude-sonnet-5-5")
         self.model, self.cli_path, self.query = model.strip(), cli_path, query
-        self.rates = rates if rates is not None else shadow_rates(self.model)
+        self.rates = session_rates(self.model, rates)        # refused here, before any process, whoever builds this
         # A recovery-rule policy (effectsafe rules at the report gate) is part of what this agent carries: it is
         # refused here if it names a hook or an operation the gate does not run, and it changes the settings digest.
         self.rule_policy = policy_from_json(rule_policy) if rule_policy is not None else None
@@ -299,7 +311,7 @@ class ClaudeAgentAdapter(BaseAdapter):
         if input_tokens is None or output is None:
             session.account(dollars=None)                      # a charged turn with no usage: the cost is unknown from here on
             return {"input_tokens": None, "output_tokens": None, "dollars": None}
-        dollars = None if self.rates is None else (input_tokens * self.rates[0] + output * self.rates[1]) / 1000000
+        dollars = (input_tokens * self.rates[0] + output * self.rates[1]) / 1000000
         session.account(input_tokens=input_tokens, output_tokens=output, dollars=dollars)
         return {"input_tokens": input_tokens, "output_tokens": output, "dollars": dollars}
 
@@ -343,6 +355,12 @@ class ClaudeAgentAdapter(BaseAdapter):
                         break
                     if self._done or self._failure is not None:
                         break
+        except CapExhausted:                                   # raised here, between messages: what was measured stands
+            raise
+        except (asyncio.CancelledError, Exception):
+            # Ctrl-C, the wall cap or a lost process: a turn may be in flight that no message will ever account for.
+            session.account(dollars=None)
+            raise
         finally:
             close = getattr(stream, "aclose", None)
             if close is not None:
@@ -361,4 +379,4 @@ class ClaudeAgentAdapter(BaseAdapter):
             self._workdir = None
 
 
-__all__ = ["ADAPTER_ID", "CHANNEL", "ClaudeAgentAdapter", "PROMPT_DIGEST", "SYSTEM_PROMPT", "TOOL_NAMES", "scrubbed_environment", "shadow_rates"]
+__all__ = ["ADAPTER_ID", "CHANNEL", "ClaudeAgentAdapter", "PROMPT_DIGEST", "SYSTEM_PROMPT", "TOOL_NAMES", "scrubbed_environment", "session_rates"]
