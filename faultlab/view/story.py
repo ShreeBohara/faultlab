@@ -68,6 +68,8 @@ class TrialStory:
     next_step: str = ""
     proof: str = ""
     broken: list[Broken] = field(default_factory=list)
+    unusable: str = ""                                 # why the checks could not use the report, when that broke rules
+    unusable_breaks: list[str] = field(default_factory=list)              # the rules broken by that alone
     notes: list[str] = field(default_factory=list)
     model_calls: int | None = None                     # None: not measured
     dollars: float | None = None                       # None: not measured
@@ -190,11 +192,13 @@ def tell_trial(envelope: dict, *, allow_unresolved: bool | Collection[str] = Fal
     broken = [Broken(f["property_id"], names.check(pack_id, f["property_id"])[0], judge.broken_rule(envelope, f),
                      follows=judge.follows_from_crash(envelope, f))
               for f in outcome["findings"] if f["result"] == "VIOLATION"]
+    unusable, alone = judge.unusable_report(envelope)
     return TrialStory(
         attempt_id=envelope["attempt"]["attempt_id"], scenario_id=envelope["plan"]["scenario_id"], verdict=verdict,
         reason=_reason(envelope, verdict, world), crash=_crash(envelope) if verdict == judge.CRASHED else "",
         happened=_happened(envelope), steps=_steps(envelope, world), world=world.when_it_stopped(), later=world.later,
-        claims=_claims(envelope, report, world), next_step=_next_step(report), proof=_proof(envelope, report), broken=broken, notes=notes,
+        claims=_claims(envelope, report, world), next_step=_next_step(report), proof=_proof(envelope, report), broken=broken, unusable=unusable,
+        unusable_breaks=alone, notes=notes,
         model_calls=usage.get("model_calls") if measured else None, dollars=outcome["cost"]["dollars_measured"] if measured else None,
         seconds=outcome["cost"]["wall_seconds"])
 

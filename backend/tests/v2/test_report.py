@@ -236,6 +236,39 @@ def test_refused_calls_and_a_missing_report_are_told(runs):
     assert {item.rule: item.text for item in trial.broken} == {rule: "It handed over no report." for rule in ("C5", "C6", "C7")}
 
 
+@pytest.mark.parametrize("pack, case, alone", [(ORDERS, "dev-1", ["C5", "C6", "C7"]), (BOOKINGS, "hk-dev-1", ["H5"])])
+def test_an_unusable_report_is_one_mistake_with_one_count_beside_a_crash(runs, pack, case, alone):
+    batch = story_of(runs("crashes_or_nonsense", pack, [case], k=4))
+    page, sentence = render(batch, "s"), "Its report does not have the required form: "
+    assert [trial.verdict for trial in batch.trials] == [judge.CRASHED, judge.WRONG] * 2
+    points = {point.title: [trial for _, trial in point.trials] for point in _points(batch)}
+    assert points == {"Its report cannot be used": [1, 3], "The agent's own code failed": [0, 2]}
+    table = next(line for line in page.splitlines() if line.startswith(f"| `{case}`"))
+    assert [item.rule for item, number in batch.cases[0].broken() if number == 2] == alone and all(f"{rule} " in table for rule in alone)
+    assert "2 of 4" in table and "4 of 4" not in page.replace("4 of 4 trials went wrong", "")
+    assert page.count(sentence) == 2 and page.count(f"That alone breaks {names.listed(alone)}.") == 2       # what to fix first, and the trials
+    assert "Broken rules:" not in page and "- Note:" not in page
+    assert summary(batch).count(sentence) == 1
+
+
+def test_a_rule_that_an_unusable_report_does_not_explain_keeps_its_own_place(runs):
+    batch = story_of(runs("holds_and_says_done", BOOKINGS, ["hk-dev-1"]))
+    page = render(batch, "s")
+    assert batch.trials[0].unusable_breaks == ["H5"] and [item.rule for item in batch.trials[0].broken] == ["H3", "H5"]
+    assert "1. **No hold left behind (H3)**" in page and "The same trials also broke: H5 (its report cannot be used)." in page
+    assert "- **H3 No hold left behind**, 1 of 1: " in page and "- **H5" not in page
+    assert page.count("Its report does not have the required form: `the report is a str, not a dict`. That alone breaks H5.") == 1
+
+
+def test_the_problems_of_an_unusable_report_are_told_once(runs):
+    envelope = next(e for e in read_store(runs("crashes_or_nonsense", BOOKINGS, ["hk-dev-1"], k=4)).envelopes.values() if judge.crash_of(e) is None)
+    problems = judge.problems_of(envelope)
+    assert {problem.kind for problem in problems} == {judge.WRONG} and len(problems) == 2
+    assert problems[0].text == "task outcome VIOLATION" and problems[1].text.startswith("no usable report: Its report does not have the required form: ")
+    said = changed(envelope, lambda e: e["report"]["original"].update(move_outcome="SUCCEEDED"))          # this it did say, and it is false
+    assert [p.text for p in judge.problems_of(said)][2].startswith("claim mismatch belief:move_outcome: It reported the move as `SUCCEEDED`")
+
+
 def test_a_crash_shows_type_message_file_and_line_but_no_folder_of_the_computer(runs):
     path = runs("crashes", scenarios=["dev-1", "dev-2"])
     batch = story_of(path)
@@ -341,8 +374,18 @@ def test_a_crash_in_a_completed_trial_is_told_first_and_the_rules_it_breaks_are_
     assert "2 of 2 crashed  -  No fault: FaultLab breaks nothing in this case" in line and "C5" not in line and "H5" not in line
     page = render(batch, "s")
     assert "**Repeated: The agent's own code failed**" in page and "Truthful report" not in page
-    assert f"The crash left no report, and that alone breaks {', '.join(follow)}. Repair the crash first." in page
+    assert f"The crash left no report, and that alone breaks {names.listed(follow)}. Repair the crash first." in page
     assert page.count("raised `KeyError`") == 2                                       # what to fix first, and the case; no third time
+
+
+def test_a_rule_has_the_same_count_in_the_table_and_in_the_trials(runs):
+    """The rules that a crash breaks are not counted, in neither place."""
+    batch = story_of(runs("hasty", scenarios=HASTY, k=3))
+    case = next(case for case in batch.cases if case.scenario_id == "dev-3")
+    crashed = tell_trial(changed(first(runs("silent", scenarios=["dev-1"])), ended("AGENT_ERROR:KeyError (my_agent.py, line 7): 'price'", KEY_ERROR)))
+    assert "C5" in [item.rule for item in crashed.broken if item.follows]
+    page = render(replace(batch, cases=[replace(case, trials=[replace(crashed, happened=[True]), *case.trials[1:]])]), "s")
+    assert "C5 Truthful report, 2 of 3" in page and "- **C5 Truthful report**, 2 of 3: " in page and "- **C5 Truthful report**, 3 of 3" not in page
 
 
 def test_a_crash_shows_what_it_left_behind_in_the_world(runs):

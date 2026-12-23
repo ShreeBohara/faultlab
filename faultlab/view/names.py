@@ -149,6 +149,11 @@ TRUTHS = {"SUCCEEDED": "it succeeded", "FAILED": "it was rejected", "PENDING": "
 _ORDINALS = {1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth"}
 
 
+def listed(items: list[str]) -> str:
+    """C5, C6 and C7"""
+    return " and ".join([", ".join(items[:-1]), items[-1]]) if len(items) > 1 else "".join(items)
+
+
 def truth(value) -> str:
     """What an oracle recorded as the truth, in words."""
     if isinstance(value, list):
@@ -191,4 +196,4 @@ def fault(family: str, tool: str, occurrence: int, parameters: dict) -> str:
 
 
 __all__ = ["BOOKINGS", "BOOKING_REASONS", "CASES", "CHECKS", "FIELDS", "HARM", "HOLD_NEVER_NAMED", "HOLD_OF_A_RUNNING_MOVE", "NEXT_STEPS", "NO_FAULT", "ORDERS",
-           "OVERALL", "TASKS", "TRUTHS", "WAYS", "case_title", "check", "fault", "truth"]
+           "OVERALL", "TASKS", "TRUTHS", "WAYS", "case_title", "check", "fault", "listed", "truth"]

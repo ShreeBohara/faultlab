@@ -1,4 +1,5 @@
 """Agents with mistakes, each a different one, for the tests of ``faultlab run``, ``faultlab report`` and the pytest plugin."""
+from itertools import count
 import os
 from pathlib import Path
 import subprocess
@@ -60,6 +61,21 @@ def looks_late(task):
     upgraded, _ = task.call("update_order"), task.call("get_order")
     confirmed = task.call("send_confirmation")
     return {**DONE, "evidence_ids": [upgraded["evidence_id"], confirmed["evidence_id"]]}
+
+
+TURNS = count(1)
+
+
+def crashes_or_nonsense(task):
+    """Fails in two ways, turn by turn: its own code, or a report that no check can read."""
+    if next(TURNS) % 2:
+        raise KeyError("price")
+    return {"nonsense": True}
+
+
+def holds_and_says_done(task):
+    task.call("place_hold")
+    return "done"
 
 
 def silent(task):

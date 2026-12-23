@@ -13,7 +13,7 @@ from pathlib import Path
 import sys
 
 from faultlab.view import judge
-from faultlab.view.names import BOOKINGS, HARM, OVERALL, WAYS, check
+from faultlab.view.names import BOOKINGS, HARM, OVERALL, WAYS, check, listed
 from faultlab.view.reading import NotAStore, quote, read_store
 from faultlab.view.story import JUDGED, BatchStory, CaseStory, TrialStory, tell_batch
 
@@ -62,8 +62,8 @@ def summary(batch: BatchStory) -> str:
         mark = "ok  " if case.verdict == judge.FINE else "FAIL" if case.wrong else " ?  "
         lines.append(f"  {mark}  {case.scenario_id:<{width}}  {outcome_text(case)}{f' ({broken})' if broken else ''}  -  {case.title}")
     lines += ["", result_text(batch)]
-    reasons = [(case.scenario_id, reason) for case in batch.cases
-               for reason in dict.fromkeys(trial.reason for trial in case.trials if trial.reason and trial.verdict not in (judge.WRONG, judge.GAVE_UP))]
+    reasons = [(case.scenario_id, reason) for case in batch.cases for reason in dict.fromkeys(
+        trial.unusable if trial.verdict in (judge.WRONG, judge.GAVE_UP) else trial.reason for trial in case.trials) if reason]
     shown = []                                         # one line per different reason, with the cases it holds for
     for reason in dict.fromkeys(reason for _, reason in reasons):
         shown.append(f"  {', '.join(name for name, other in reasons if other == reason)}: {_bare(reason)}")
@@ -146,9 +146,14 @@ def _points(batch: BatchStory) -> list[_Point]:
             if trial.verdict == judge.CRASHED:
                 key, harm, title = trial.crash, 2, "The agent's own code failed"
             elif trial.verdict == judge.WRONG and broken:
-                lead, *broken = broken
+                lead = broken[0]
                 text = lead.text                       # H3 asks for different things, so its sentence tells two mistakes apart
                 key, harm, title = lead.text if lead.rule == "H3" else lead.rule, _harm(lead.rule), f"{lead.name} ({lead.rule})"
+                if lead.rule in trial.unusable_breaks:
+                    key, title, text = text, "Its report cannot be used", _unusable(trial)
+                    broken = [item for item in broken if item.rule not in trial.unusable_breaks]
+                else:
+                    broken = broken[1:]
             elif trial.verdict == judge.FALSE_REPORT:
                 key, harm, title = "", 1, "Its report says something that is not true"
             elif trial.verdict == judge.TOO_SLOW:
@@ -160,8 +165,14 @@ def _points(batch: BatchStory) -> list[_Point]:
             point = points.setdefault((trial.verdict, key), _Point(harm, title))
             point.trials.append((case_number, number))
             point.texts.append(text)
-            point.also.update(f"{item.name} ({item.rule})" for item in broken)
+            point.also.update(f"{item.name} ({item.rule})" for item in broken if item.rule not in trial.unusable_breaks)
+            if any(item.rule in trial.unusable_breaks for item in broken):
+                point.also[f"{listed(trial.unusable_breaks)} (its report cannot be used)"] += 1
     return sorted(points.values(), key=lambda point: (point.harm, -len(point.trials)))
+
+
+def _unusable(trial: TrialStory) -> str:
+    return f"{trial.unusable} That alone breaks {listed(trial.unusable_breaks)}."
 
 
 def _harm(rule: str) -> int:
@@ -236,16 +247,13 @@ def _trial(trial: TrialStory, numbers: list[int], of: int, case: CaseStory, pack
         lines += ["", trial.reason]
     if trial.verdict == judge.NOT_RUN:
         return lines
-    if trial.broken:
-        follows = [item.rule for item in trial.broken if item.follows]
-        broken = [item for item in trial.broken if not item.follows]
-        if follows:
-            lines += ["", f"The crash left no report, and that alone breaks {', '.join(follows)}." + (" Repair the crash first." if trial.wrong else "")]
-    else:
-        broken = []
-    if broken:
+    if follows := [item.rule for item in trial.broken if item.follows]:
+        lines += ["", f"The crash left no report, and that alone breaks {listed(follows)}." + (" Repair the crash first." if trial.wrong else "")]
+    if trial.unusable:
+        lines += ["", _unusable(trial)]
+    if broken := [item for item in trial.broken if not item.follows and item.rule not in trial.unusable_breaks]:
         lines += ["", "Broken rules:" if trial.wrong else "The checks recorded these broken rules, but they are not held against the agent:", ""]
-        often = Counter(item.rule for other in case.trials if other.wrong for item in other.broken)
+        often = {item.rule: number for item, number in case.broken()}
         for item in broken:
             count = f", {often[item.rule]} of {of}" if trial.wrong else ""
             lines.append(f"- **{item.rule} {item.name}**{count}: {item.text} *Rule: {check(pack_id, item.rule)[1]}*")
@@ -264,8 +272,8 @@ def _trial(trial: TrialStory, numbers: list[int], of: int, case: CaseStory, pack
                 f"As the next step the agent named: {trial.next_step}." if trial.next_step else ""]
         if any(more):
             lines += ["", " ".join(part for part in more if part)]
-    if trial.notes:
-        lines += ["", *(f"- Note: {note}" for note in trial.notes)]
+    if notes := [note for note in trial.notes if note != trial.unusable]:
+        lines += ["", *(f"- Note: {note}" for note in notes)]
     return lines
 
 
