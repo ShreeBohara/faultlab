@@ -450,11 +450,12 @@ _SECRET_VARIABLE = re.compile(
     r"|(?:.*[_-])?(?:auth|pat|dsn|conn(?:ection)?_?str(?:ing)?)(?:[_-].*)?)")
 _URL_PASSWORD = re.compile(r"[a-zA-Z][\w+.-]*://[^:/@\s]*:([^\s]+)@")
 # In a text, a name that always means a secret hides whatever follows it. ``key``, ``token`` and ``signature`` are also ordinary
-# words, so they hide only a value that looks like a credential: at least 12 characters without a space, letters and digits mixed.
+# words, so they hide only a value (or a list of values) that looks like a credential: at least 12 characters without a space,
+# letters and digits mixed.
 _ALWAYS = (r"(?:(?:api|access|secret|private|auth|client|(?<![a-z])sign(?:ing)?|encryption|master|service|account|storage|subscription|license|session"
            r"|refresh|(?<![a-z])id|bearer|bot|csrf|xsrf|security|deploy|personal|ssh|webhook|shared|admin|app|consumer)[ _-]?(?:keys?|token(?!s))"
            r"|secrets?|passw(?:or)?ds?|passphrase|(?<![a-z])pwd|[_-]pass|credentials?|authorization|cookies?)(?![a-z])(?:[_-][\w-]{0,40})?")
-_VALUE = r"(?:'[^']*'|\"[^\"]*\"|(?!bearer |basic )[^\s,;)}\]]+)"
+_VALUE = r"(?:\[[^\]]{0,2000}\]|'[^']*'|\"[^\"]*\"|(?!bearer |basic )[^\s,;)}\]]+)"
 _LIKE_A_KEY = r"(?=['\"]?[^\s'\"]{0,200}[a-z])(?=['\"]?[^\s'\"]{0,200}\d)(?:'[^\s']{12,}'|\"[^\s\"]{12,}\"|[^\s,;)}\]'\"]{12,})"
 _SECRETS = (
     (re.compile(r"-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*-----|\Z)", re.S), "[removed]"),
@@ -465,10 +466,10 @@ _SECRETS = (
     (re.compile(rf"(?i)({_ALWAYS}['\"]?\s*[:=]\s*){_VALUE}"), r"\1[removed]"),
     (re.compile(rf"(\b[A-Z0-9_]*(?:KEY|TOKEN)\s*=\s*)(?!['\"]?\d+\b){_VALUE}"), r"\1[removed]"),               # set like a variable: GITHUB_TOKEN=...
     (re.compile(rf"(?i)((?<![a-z])pass\s*[:=]\s*)(?=\S*\d){_VALUE}"), r"\1[removed]"),
-    (re.compile(rf"(?i)((?:key|token|signature)(?:[_-][\w-]{{0,40}})?['\"]?\s*[:=]\s*){_LIKE_A_KEY}"), r"\1[removed]"),
+    (re.compile(rf"(?i)((?:key|token|signature)s?(?:[_-][\w-]{{0,40}})?['\"]?\s*[:=]\s*[\[({{]?\s*){_LIKE_A_KEY}(?:\s*,\s*{_LIKE_A_KEY})*"), r"\1[removed]"),
     (re.compile(r"\b(?:sk|pk|rk|hf)[-_](?=[\w*.-]*[\d*])[\w*.-]{12,}"), "[removed]"),
     (re.compile(r"\b(?:gh[pousr]_|github_pat_|glpat-|xox[a-z]-|AIza)[\w*.-]{12,}|\b(?:AKIA[A-Z\d*]{12,}|ASIA[A-Z\d]{16}\b)"), "[removed]"),
-    (re.compile(r"\b(?:hf_[A-Za-z\d]{30,}|[spr]k_(?:live|test)_[A-Za-z\d]{10,})"), "[removed]"),        # these may be letters only
+    (re.compile(r"\b(?:hf_[A-Za-z\d]{30,}|[spr]k_(?:live|test)_[A-Za-z\d]{24,})"), "[removed]"),        # these may be letters only
     (re.compile(r"\b(?:gsk_|xai-|pplx-|nvapi-|r8_|wandb_v1_)[\w-]{30,}"), "[removed]"),              # model providers' keys: 37 characters and more
     (re.compile(r"\beyJ[\w-]+\.[\w-]+\.[\w-]*"), "[removed]"),                                      # a signed web token
 )
