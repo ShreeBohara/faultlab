@@ -18,7 +18,9 @@ from typing import Any, Callable
 
 from faultlab.agents.function_agent import FunctionAgent
 from faultlab.agents.own_files import Clash, FilesPythonFinds, OwnFiles
+from faultlab.agents.process import PathAgent, load_once
 from faultlab.core import FaultLabError
+from faultlab.lab.session import AgentError
 
 _numbers = itertools.count(1)
 
@@ -44,17 +46,14 @@ def load_agent(agent: str | Callable, *, settings: dict | None = None, model: st
         path, name = _split(agent)
         source = _read(path)
         own = _checked(lambda: OwnFiles(path, source))
-        _checked(own.check)
-        module = _execute(path, source, own, name)
         try:
-            function = _find(module, name, path)
-            _check(function, f"{path.name}:{name}")
-            _checked(own.look)
-        except AgentLoadError:
-            _undo(module, own)
-            raise
-        return FunctionAgent(function, file_name=path.name, function_name=name, file_sha256=sha256(source).hexdigest(),
-                             own=own, settings=settings, model=model, folder=path.parent)
+            answer = load_once(path, name)
+        except AgentError as error:
+            raise AgentLoadError(f"{path.name} could not be loaded: {error.message}") from None
+        if "loaded" not in answer:
+            raise AgentLoadError(str(answer.get("refused")))
+        return PathAgent(path, file_name=path.name, function_name=name, file_sha256=sha256(source).hexdigest(),
+                         own=own, settings=settings, model=model)
     if not callable(agent):
         raise AgentLoadError(f'Give a function, or a string such as "my_agent.py:agent", not a {type(agent).__name__}')
     _check(agent, getattr(agent, "__qualname__", type(agent).__name__))
@@ -66,6 +65,18 @@ def load_agent(agent: str | Callable, *, settings: dict | None = None, model: st
     own.remember()
     return FunctionAgent(agent, file_name=path.name, function_name=name, file_sha256=sha256(source).hexdigest(),
                          own=own, settings=settings, model=model, folder=path.parent)
+
+
+def load_here(file: str, name: str) -> tuple[Callable, dict[str, str]]:
+    """In the agent's own process: run the file. Gives the function, and the hash of each file (its own under "")."""
+    path = Path(file)
+    source = _read(path)
+    own = _checked(lambda: OwnFiles(path, source))
+    _checked(own.check)
+    function = _find(_execute(path, source, own, name), name, path)
+    _check(function, f"{path.name}:{name}")
+    _checked(own.look)
+    return function, {"": sha256(source).hexdigest(), **own.digests}
 
 
 # -- a file and a function's name ------------------------------------------------------------------------------------

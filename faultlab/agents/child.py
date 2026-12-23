@@ -1,0 +1,132 @@
+"""The agent's side of a trial in a process of its own. ``process.py`` starts this file as a program.
+
+It loads the agent as the lab's program would: the same import path, folder and environment. One thread reads the connection
+to the lab, so an agent that computes still notices when the lab is gone. The agent runs in the main thread.
+"""
+
+import json
+import os
+import signal
+import socket
+import struct
+import sys
+import threading
+import time
+
+GRACE_SECONDS = 1.0             # between "please stop" and the end of the process and everything it started
+
+
+class Line:
+    """The connection. For the agent's tools it stands in the place of the lab's ``Bridge``."""
+
+    def __init__(self, fd: int):
+        os.set_inheritable(fd, False)                  # a program that the agent starts must not keep it open
+        self._socket = socket.socket(fileno=fd)
+        self._file, self._lock = self._socket.makefile("rb"), threading.Lock()
+        self._answers: dict = {}
+        self._process, self._number = os.getpid(), 0
+
+    def send(self, message: dict) -> None:
+        body = json.dumps(message).encode()
+        with self._lock:
+            self._socket.sendall(struct.pack(">I", len(body)) + body)
+
+    def receive(self) -> dict | None:
+        head = self._file.read(4)
+        return json.loads(self._file.read(struct.unpack(">I", head)[0])) if len(head) == 4 else None
+
+    def listen(self) -> None:
+        """In its own thread: hand each answer to the call that waits for it. When the lab is gone, so is the agent."""
+        try:
+            while (message := self.receive()) is not None:
+                self._answers.pop(message["answers"]).set_result(message)
+        except (OSError, ValueError, KeyError):
+            pass
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(GRACE_SECONDS)
+        os.killpg(0, signal.SIGKILL)
+
+    # -- what a tool asks for ----------------------------------------------------------------------------
+
+    def _ask(self, message: dict):
+        from concurrent.futures import Future
+        if os.getpid() != self._process:
+            raise RuntimeError("Tools work only in the process that runs the trial, not in one started from it")
+        future: Future = Future()
+        with self._lock:
+            self._number += 1
+            message["number"] = self._number
+            self._answers[self._number] = future
+        self.send(message)
+        return future
+
+    @staticmethod
+    def _result(answer: dict):
+        from faultlab.agents.task import TrialOver
+        if answer.get("over") is not None:
+            raise TrialOver(answer["over"])
+        return answer["reply"]
+
+    def _call(self, name, inputs):
+        from faultlab.lab.session import _clipped
+        problem = self.brief.input_problem(name, inputs)              # judged here, on the real objects
+        if problem is not None:
+            name, inputs = _clipped(name), _clipped(inputs)
+        return self._ask({"call": name, "inputs": inputs, "problem": problem})
+
+    def call(self, name, inputs) -> dict:
+        return self._result(self._call(name, inputs).result())
+
+    async def call_async(self, name, inputs) -> dict:
+        import asyncio
+        return self._result(await asyncio.wrap_future(self._call(name, inputs)))
+
+    def usage(self, amounts: dict) -> None:
+        self._result(self._ask({"usage": amounts}).result())
+
+
+def main() -> None:
+    line = Line(int(sys.argv[1]))
+    start = line.receive()
+    sys.path[:], sys.argv[:] = start["path"], start["argv"]
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))             # so that ``finally`` and ``atexit`` of the agent run
+    from faultlab.agents import loading
+    try:
+        function, files = loading.load_here(start["file"], start["function"])
+    except loading.AgentLoadError as error:
+        return line.send({"refused": str(error)})
+    line.send({"loaded": files})
+    trial = line.receive()
+    if trial is not None:
+        run(line, function, trial, start["file"])
+
+
+def run(line: Line, function, trial: dict, file: str) -> None:
+    import asyncio
+    import inspect
+    from pathlib import Path
+    from faultlab.agents.briefs import BRIEFS
+    from faultlab.agents.folders import Folders
+    from faultlab.agents.task import Task, agent_error, sealable
+    from faultlab.lab.session import recordable
+    from faultlab.packs import load_pack
+    line.brief, folders = BRIEFS[trial["pack_id"]], Folders(Path(file).parent)
+    threading.Thread(target=line.listen, name="faultlab-line", daemon=True).start()
+
+    def done(result) -> None:
+        report, problem = sealable(*recordable(result), folders, load_pack(trial["pack_id"]).report_model)
+        line.send({"report": report, "problem": problem})
+
+    async def wait(result) -> None:
+        done(await result)                             # sent before the loop is closed, which can take as long as it likes
+
+    try:
+        result = function(Task(line.brief, trial["intent"], trial["limits"], line))
+        asyncio.run(wait(result)) if inspect.isawaitable(result) else done(result)
+    except BaseException as error:                     # also SystemExit: it is the agent that ended here
+        failure = agent_error(error, folders=folders)
+        line.send({"error": [failure.error_type, failure.message, failure.where]})
+
+
+if __name__ == "__main__":
+    main()
