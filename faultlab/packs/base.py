@@ -14,7 +14,7 @@ opens that file. No I/O happens at import time.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Callable, Literal
+from typing import Annotated, Any, Callable, Literal, NamedTuple
 
 from pydantic import Field, JsonValue, StringConstraints
 
@@ -70,6 +70,12 @@ class ReferenceLabels(StrictModel):
     prefix: Annotated[str, StringConstraints(min_length=1, max_length=20, pattern=r"^[a-z][a-z0-9_-]*$")]
     sources: tuple[Label, ...] = Field(min_length=1)
     refusal_code: Annotated[str, StringConstraints(min_length=1, max_length=80, pattern=r"^[A-Z][A-Z0-9_]*$")]
+
+
+class ReplyState(NamedTuple):
+    """What one reply says about the operation it is about: the provider's state word and the id of its receipt."""
+    status: str | None = None
+    receipt_id: str | None = None
 
 
 class ToolBrief(StrictModel):
@@ -140,6 +146,10 @@ class TaskPack:
     # key holding the trial's operation id, the service, the write tool, its status tool and the report claim that
     # carries the operation's outcome. Not part of the manifest: recorded identities keep their digests.
     operation_aliases: dict[str, dict[str, str]] = field(default_factory=dict)
+    # (tool, reply) -> where a reply says how its operation stands. The session folds it into the journal, which the recovery
+    # rules read; without it every write stays UNKNOWN there, so a pack with operation aliases must declare it. It never raises:
+    # a reply without a state word gives ``ReplyState()``. Not part of the manifest, like the aliases.
+    reply_state: Callable[[str, dict], ReplyState] | None = None
     # Short per-trial labels for world-minted identifiers (part of the manifest only when declared).
     references: ReferenceLabels | None = None
     # A model Actor built from the pack: what it is told (in the manifest only when declared), and how the pack turns a
@@ -183,6 +193,8 @@ class TaskPack:
                 raise PackError(f"Pack {self.pack_id} shows an intent field its intent model lacks")
             if self.agent_request is None:
                 raise PackError(f"Pack {self.pack_id} briefs a model Actor but builds no agent request")
+        if self.operation_aliases and self.reply_state is None:
+            raise PackError(f"Pack {self.pack_id} lets rules name its operations but declares no reply_state, so no rule could see how they stand")
         for alias, spec in self.operation_aliases.items():
             missing = [key for key in ("intent_key", "service", "write_tool", "status_tool", "claim") if not spec.get(key)]
             if missing:
@@ -207,6 +219,9 @@ class TaskPack:
     def check_result(self, tool: str, request: dict, result: dict, intent: dict, tick: int) -> None:
         if self.validate_result is not None:
             self.validate_result(tool, request, result, intent, tick)
+
+    def state_in(self, tool: str, reply: dict) -> ReplyState:
+        return self.reply_state(tool, reply) if self.reply_state is not None else ReplyState()
 
     def scenario(self, scenario_id: str) -> Scenario:
         try:
@@ -267,5 +282,5 @@ class TaskPack:
                           limits=limits, business_router=self.business_router)
 
 
-__all__ = ["ActorBrief", "MANIFEST_VERSION", "PackError", "PropertySet", "PropertySpec", "ReferenceLabels", "Scenario", "TaskPack",
-           "ToolBrief", "contract_json"]
+__all__ = ["ActorBrief", "MANIFEST_VERSION", "PackError", "PropertySet", "PropertySpec", "ReferenceLabels", "ReplyState", "Scenario",
+           "TaskPack", "ToolBrief", "contract_json"]

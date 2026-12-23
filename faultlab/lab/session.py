@@ -308,9 +308,8 @@ class TrialSession:
                 result = TransportResult(transport="error", status=result.status, error_code=INVALID_RESPONSE, delay=result.delay)
                 body = None
         if result.transport == "ok" and body is not None:
-            evidence = Evidence(transport="ok", status=body.get("status") if isinstance(body.get("status"), str) else None,
-                                receipt_id=body.get("receipt_id") if isinstance(body.get("receipt_id"), str) else None,
-                                error_code=result.error_code)
+            said = self.pack.state_in(tool, body)              # each task says where its replies carry the state word
+            evidence = Evidence(transport="ok", status=said.status, receipt_id=said.receipt_id, error_code=result.error_code)
             shown = self._labelled(tool, body)
         else:
             code = result.error_code or ("HTTP_TIMEOUT" if result.transport == "timeout" else "TRANSPORT_ERROR")
