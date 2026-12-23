@@ -35,6 +35,8 @@ from original_loop_fixture import CONTROL
 from test_baseline_study import StudyRemoteDouble
 from test_planned_agent_execution import NativeReferenceInputs, planned_campaign
 
+pytestmark = pytest.mark.slow(part=3)
+
 ACTOR_MODEL = 'deepseek-ai/DeepSeek-V3.1'
 REASONING_MODEL = 'deepseek-ai/DeepSeek-V4-Pro-0813'
 NATIVE_ENTRYPOINT = 'smolagents-toolcalling-v1'

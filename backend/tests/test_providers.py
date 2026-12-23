@@ -15,13 +15,21 @@ from app.providers import typesafe, wandb_inference, weave_tracing
 
 
 @pytest.fixture
-def configured():
+def configured(tmp_path):
+    from datetime import date
+    import json
+    prices = tmp_path / "pricing.json"
+    prices.write_text(json.dumps({"schema": "faultlab-pricing-table/v1", "entries": [
+        {"ref": ref, "input_per_million": 0.25, "output_per_million": 2.0, "verified": True,
+         "verified_on": date.today().isoformat(), "source": "test"}
+        for ref in ("wandb:model-from-fake-list", "wandb:deepseek-ai/DeepSeek-V4-Pro-0813", "openai:gpt-5-mini", "openai:gpt-4.1")]}))
     return Settings(
         wandb_api_key="dummy-private-key",
         wandb_entity="test-credited-entity",
         wandb_project="faultlab",
         wandb_model="model-from-fake-list",
         typesafe_api_key="dummy-typesafe-key",
+        faultlab_pricing_table=str(prices),
     )
 
 
@@ -329,8 +337,8 @@ def test_generic_check_generates_once_through_the_runtime_path(configured, monke
     assert calls[0]["model"] == "gpt-5-mini" and calls[0]["max_completion_tokens"] == 64 and "temperature" not in calls[0]
     assert calls[0]["messages"] == [{"role": "user", "content": check_provider.SMOKE_PROMPT}]
     assert factories[0]["api_key"] == "dummy-openai-key" and factories[0]["base_url"] == "https://api.openai.com/v1"
-    assert report["pricing"]["status"] == "unverified" and report["per_call_dollar_bound"] is None
-    assert report["input_tokens"] == 20 and report["cost_usd"] is None and report["monthly_dollar_cap"] == 100.0
+    assert report["pricing"]["status"] == "priced" and report["per_call_dollar_bound"] == pytest.approx(0.012)
+    assert report["input_tokens"] == 20 and report["cost_usd"] == pytest.approx((20 * 0.25 + 9 * 2.0) / 1e6) and report["monthly_dollar_cap"] == 100.0
     assert "dummy" not in captured.out and "64 output tokens" in captured.err
 
 

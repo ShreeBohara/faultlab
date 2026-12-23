@@ -16,6 +16,8 @@ from app.lab.run_plans import (RunPlanRequest, TASK, TASK_TEXT, build_run_option
     prepare_run_plan, read_run_plan, validate_run_plan)
 from app.lab.storage import ReadOnlyLabStore, ReadOnlyStore, StoreConflict
 
+pytestmark = pytest.mark.slow(part=5)
+
 
 @pytest.fixture
 def owner(tmp_path):

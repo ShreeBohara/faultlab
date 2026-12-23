@@ -349,7 +349,7 @@ With backend/simulator running, `cd frontend && FAULTLAB_BROWSER_LOCAL=1 npm run
 adds the actual local HTTP workflow. See README.md and docs/regression-runner.md for all
 read-only export and explicitly enabled fresh-run commands.
 
-Live campaign admission additionally requires verified nonnegative input/output pricing,
+Live campaign admission additionally requires verified input/output pricing above zero,
 exact `FAULTLAB_PRICING_MODEL` match and `FAULTLAB_PRICING_VERIFIED=true`. Unknown pricing
 blocks campaign admission; it is never interpreted as zero dollars. The separate one-request
 provider compatibility check remains independently bounded. Historical GPT-OSS, Llama and DeepSeek compatibility observations remain in [model selection](model-selection.md); they do not replace the current frozen role settings above.

@@ -36,6 +36,8 @@ from app.lab.storage import LabStore, StoreConflict
 from app.providers.runtime import RuntimeGeneration
 from test_loop_limits_mechanic_context import bundle
 
+pytestmark = pytest.mark.slow(part=3)
+
 ROOT = Path(__file__).resolve().parents[3]
 ANALYSIS = ROOT / 'backend/tests/fixtures/diagnosis-rules'
 INPUTS = ANALYSIS / 'probe-inputs'

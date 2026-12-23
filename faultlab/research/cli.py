@@ -37,8 +37,12 @@ def actor_description(args) -> dict:
             "advice_presentation": getattr(args, "advice_presentation", None) or "expectation"}
 
 
-def build_adapter_factory(args):
-    """Adapters per arm: the same adapter id and model, with or without the proposal's policy."""
+def build_adapter_factory(args, *, trials: int):
+    """Adapters per arm: the same adapter id and model, with or without the proposal's policy.
+
+    A live Actor is priced here, before the study creates its store or record: ``trials`` times the trial
+    bound must fit under the monthly cap (``app.providers.admission``).
+    """
     presentation = getattr(args, "advice_presentation", None) or "expectation"
     if args.adapter not in ("model-actor", "claude-agent"):
         if args.model or args.execute_live or presentation != "expectation":
@@ -52,14 +56,18 @@ def build_adapter_factory(args):
         raise ValueError(f"{args.adapter} needs --model")
     if not args.execute_live:
         raise ValueError(f"{args.adapter} makes live model calls; pass --execute-live to authorize them (declaration and ledger entry first)")
-    if args.dollars <= 0:
+    if not 0 < args.dollars < float("inf"):
         raise ValueError("a live run needs a positive --dollars bound per trial")
     _backend_on_path()
     from app.config import Settings
+    from app.providers.admission import check_paid_run, subscription_price
     settings = Settings.from_env()
     if args.adapter == "claude-agent":
         cli_path = settings.faultlab_claude_code_bin.strip() or None
-        return lambda policy: load_adapter("claude-agent", model=args.model, cli_path=cli_path, rule_policy=policy, advice_presentation=presentation)
+        rates = subscription_price(settings, args.model).rates
+        return lambda policy: load_adapter("claude-agent", model=args.model, cli_path=cli_path, rates=rates, rule_policy=policy,
+                                           advice_presentation=presentation)
+    check_paid_run(settings, "actor", model=args.model, planned_usd=trials * args.dollars)
     from app.providers.runtime import RuntimeProvider
     provider = RuntimeProvider(settings, live_authorized=True)
     return lambda policy: load_adapter("model-actor", provider=provider, model=args.model, rule_policy=policy, advice_presentation=presentation)
@@ -79,8 +87,10 @@ def build_mechanic(args):
             raise ValueError("the Claude Code Mechanic makes live calls; pass --execute-live")
         _backend_on_path()
         from app.config import Settings
+        from app.providers.admission import subscription_price
         settings = Settings.from_env()
-        return ClaudeCodeMechanic(args.mechanic_model, cli_path=settings.faultlab_claude_code_bin.strip() or None, max_turns=args.mechanic_turns)
+        return ClaudeCodeMechanic(args.mechanic_model, cli_path=settings.faultlab_claude_code_bin.strip() or None, max_turns=args.mechanic_turns,
+                                  rates=subscription_price(settings, args.mechanic_model).rates)
     raise ValueError(f"Unknown mechanic {args.mechanic!r}: none, scripted:<policies.json> or claude-agent")
 
 
@@ -142,7 +152,7 @@ def unseen_main(argv) -> int:
                                    rejected_cases=[c["case_id"] for c in cases if c["stratum"] in REJECTION_STRATA],
                                    other_cases=[c["case_id"] for c in cases if c["stratum"] == "other"],
                                    caps=Caps(model_calls=args.model_calls, http_attempts=args.http_attempts, wall_seconds=args.wall_seconds, dollars=args.dollars))
-        factory = build_adapter_factory(args)
+        factory = build_adapter_factory(args, trials=design.max_trials())
         declaration = None
         if args.declaration:
             declaration = {"path": str(args.declaration), "sha256": sha256(Path(args.declaration).read_bytes()).hexdigest()}
@@ -238,7 +248,7 @@ def main(argv=None) -> int:
             source_controls=args.controls, healthy_controls=args.healthy_controls, gap_min=args.gap, healthy_min_valid=args.healthy_min_valid,
             pairs=args.pairs, slots=args.slots, mechanic_dollars=args.mechanic_dollars,
             caps=Caps(model_calls=args.model_calls, http_attempts=args.http_attempts, wall_seconds=args.wall_seconds, dollars=args.dollars))
-        factory = build_adapter_factory(args)
+        factory = build_adapter_factory(args, trials=design.max_trials())
         mechanic = build_mechanic(args)
         referee = build_referee(args.referee, pack.pack_id)
         declaration = None

@@ -24,6 +24,8 @@ from faultlab.evidence import EnvSpec, TrialAttempt, plan_hash
 from faultlab.lab import TrialWorker
 from faultlab.research.repair_study import summarize_trial
 
+pytestmark = pytest.mark.slow(part=1)
+
 PACK = load_pack("orders.upgrade_then_confirm/v1")
 CAPS = Caps(model_calls=8, http_attempts=18, ticks=20, wall_seconds=30, dollars=1.0)
 OVERREACH = {"version": "overreach", "rules": POLICY["rules"] + WRONG_ON_SUCCESS["rules"]}

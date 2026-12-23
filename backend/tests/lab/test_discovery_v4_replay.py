@@ -42,6 +42,8 @@ from app.telemetry.safety import public_json
 from test_agent_history import CASES, EXPLORED, P, Seeder, case, plan_request
 from test_discovery_v3_flow import Recording, c701, complete_fixture_episodes, dev5_repick, normalize
 
+pytestmark = pytest.mark.slow(part=4)
+
 owner = flow.owner
 anyio_backend = flow.anyio_backend
 

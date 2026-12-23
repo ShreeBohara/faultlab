@@ -8,7 +8,7 @@ from app.lab.coordinator import LabCoordinator
 from app.lab.runner import EpisodeRunner
 from app.referee.manifests import load_manifest
 
-pytestmark=pytest.mark.localhost_http
+pytestmark = [pytest.mark.localhost_http, pytest.mark.slow(part=4)]
 
 
 def test_reference_six_frozen_cases_three_fresh_trials(tmp_path,simulator_server):

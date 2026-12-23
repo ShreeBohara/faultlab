@@ -23,6 +23,8 @@ from app.simulator.main import create_app
 from original_loop_fixture import (MODEL, CONTROL, OfflineEvidence, OfflineRunner, ManualPolicies,
     ScriptedProvider, fixture_settings, public_actor_answer)
 
+pytestmark = pytest.mark.slow(part=5)
+
 
 @pytest.fixture
 def anyio_backend(): return 'asyncio'

@@ -24,7 +24,7 @@ def priced(**overrides):
 
 
 def test_lab_model_routes_roles_and_raises_the_per_call_bound_to_the_dearest_model():
-    settings=priced(faultlab_lab_model='deepseek-ai/DeepSeek-V4-Pro-0813',faultlab_lab_pricing_model='deepseek-ai/DeepSeek-V4-Pro-0813',
+    settings=priced(faultlab_lab_model='deepseek-ai/DeepSeek-V4-Pro-0813',faultlab_lab_pricing_model='deepseek-ai/DeepSeek-V4-Pro-0813',faultlab_lab_pricing_verified=True,
                     faultlab_lab_input_dollars_per_million=1.31,faultlab_lab_output_dollars_per_million=3.96)
     assert settings.model_for('actor')=='deepseek-ai/DeepSeek-V3.1'
     assert settings.model_for('explorer')==settings.model_for('mechanic')=='deepseek-ai/DeepSeek-V4-Pro-0813'
@@ -51,7 +51,7 @@ async def test_runtime_provider_sends_each_role_to_its_frozen_model():
     async def create(**kwargs):
         seen.append(kwargs['model'])
         return SimpleNamespace(usage=SimpleNamespace(prompt_tokens=10,completion_tokens=2),choices=[SimpleNamespace(finish_reason='stop',message=SimpleNamespace(content='{"ok":true}'))])
-    settings=priced(faultlab_lab_model='deepseek-ai/DeepSeek-V4-Pro-0813',faultlab_lab_pricing_model='deepseek-ai/DeepSeek-V4-Pro-0813',
+    settings=priced(faultlab_lab_model='deepseek-ai/DeepSeek-V4-Pro-0813',faultlab_lab_pricing_model='deepseek-ai/DeepSeek-V4-Pro-0813',faultlab_lab_pricing_verified=True,
                     faultlab_lab_input_dollars_per_million=1.31,faultlab_lab_output_dollars_per_million=3.96)
     provider=RuntimeProvider(settings,live_authorized=True,client_factory=lambda **_: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
     messages=[{'role':'user','content':'{}'}]

@@ -1,0 +1,73 @@
+# Packaging only: how `faultlab` is built. Build both distributions with ./packaging/build.sh, check them with
+# ./scripts/check_install.sh. Test settings stay in backend/pytest.ini and taskpacks/pytest.ini, never here.
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "faultlab"
+dynamic = ["version"]
+description = "Test AI agents that take actions: inject lost answers, errors and slow operations, then check what the agent really did against fixed rules."
+readme = "packaging/pypi-faultlab.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Shree Bohara" }]
+keywords = ["ai-agents", "testing", "fault-injection", "reliability"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Testing",
+]
+dependencies = [
+  "effectsafe==0.1.0a0",      # exactly the version in effectsafe/__init__.py; a test holds the two together
+  "fastapi>=0.115",
+  "pydantic>=2.12",
+]
+
+[project.urls]
+Homepage = "https://github.com/ShreeBohara/faultlab"
+Issues = "https://github.com/ShreeBohara/faultlab/issues"
+Security = "https://github.com/ShreeBohara/faultlab/security/advisories"
+
+[project.scripts]
+faultlab = "faultlab.__main__:main"
+
+[tool.hatch.version]
+path = "faultlab/__init__.py"
+
+# Both targets list what goes in. A module inside these folders ships, so build.sh builds the committed files only.
+[tool.hatch.build]
+include = [
+  "/faultlab/**/*.py",
+  # The bookings task keeps its top-level path: the checker's path is part of the task's fingerprint.
+  "/taskpacks/__init__.py",
+  "/taskpacks/bookings_move_with_hold/*.py",                 # its cases/ stay out: the pack carries the eight cases itself
+]
+exclude = [
+  "/faultlab/research",                                      # needs backend/app; not part of 0.1
+  "/taskpacks/bookings_move_with_hold/acceptance.py",        # repository tools of the September task
+  "/taskpacks/bookings_move_with_hold/order_guard.py",
+]
+
+# The orders checks: the repository keeps one copy under backend/app, and the build copies those three files byte for
+# byte under a private name that only faultlab/referee/legacy.py loads.
+[tool.hatch.build.targets.wheel.force-include]
+"packaging/orders_checks/__init__.py" = "faultlab/referee/_orders_checks/__init__.py"
+"packaging/orders_checks/contracts/__init__.py" = "faultlab/referee/_orders_checks/contracts/__init__.py"
+"packaging/orders_checks/referee/__init__.py" = "faultlab/referee/_orders_checks/referee/__init__.py"
+"backend/app/contracts/models.py" = "faultlab/referee/_orders_checks/contracts/models.py"
+"backend/app/contracts/task_text.py" = "faultlab/referee/_orders_checks/contracts/task_text.py"
+"backend/app/referee/checks.py" = "faultlab/referee/_orders_checks/referee/checks.py"
+
+# The source archive holds the same files at their repository paths, so a wheel can be built from it.
+[tool.hatch.build.targets.sdist.force-include]
+"packaging/orders_checks" = "packaging/orders_checks"
+"backend/app/contracts/models.py" = "backend/app/contracts/models.py"
+"backend/app/contracts/task_text.py" = "backend/app/contracts/task_text.py"
+"backend/app/referee/checks.py" = "backend/app/referee/checks.py"

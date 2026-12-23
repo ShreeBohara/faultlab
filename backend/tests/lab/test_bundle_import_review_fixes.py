@@ -27,6 +27,8 @@ from app.main import create_app
 from test_bundle_imports import archive_bytes, bundle_fixture, request, save, saved_rows, setup
 from test_planned_agent_execution import NativeReferenceInputs, runtime
 
+pytestmark = pytest.mark.slow(part=2)
+
 
 @pytest.fixture
 def anyio_backend(): return 'asyncio'

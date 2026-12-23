@@ -4,6 +4,10 @@ Offline only: the adapters in the registry today need no provider. Every trial i
 scheduler admits under the batch caps, a world on the kernel in this process, and an envelope in
 the trial store. The referee is chosen explicitly (``--referee legacy`` runs the orders pack's
 fixed checks through the bridge; ``none`` leaves the task outcome pending).
+
+Exit codes: 0 when every planned trial ran and was sealed, whatever its outcome (read ``trials``); 2 when the request
+was refused before anything ran; 3 when a planned trial did not run (``stopped`` and ``not_run`` in the output say why
+and which); 130 after Ctrl-C, which seals the current trial as STOPPED and starts no other.
 """
 
 from __future__ import annotations
@@ -17,12 +21,16 @@ import sys
 from faultlab.adapters import AdapterError, load_adapter
 from faultlab.core import Caps
 from faultlab.evidence import EnvSpec, RepetitionPolicy
-from faultlab.lab.scheduler import run_batch, schedule
+from faultlab.lab.scheduler import AdmissionRefused, batch_dollars, not_run, run_batch, schedule
 from faultlab.lab.store import TrialStore
 from faultlab.lab.worker import TrialWorker
 from faultlab.packs import PackError, load_pack
 
 PROTOCOL_VERSION = "faultlab/v2"
+INTERRUPTED = "INTERRUPTED"
+EXIT_REFUSED = 2                      # also argparse's own code for bad arguments
+EXIT_INCOMPLETE = 3
+EXIT_INTERRUPTED = 130                # the shell's code for a command ended by SIGINT
 
 
 def build_referee(name: str, pack_id: str):
@@ -57,8 +65,12 @@ def load_rule_policy(path):
     return policy_from_json(Path(path).read_text(encoding="utf-8"))
 
 
-def build_adapter(args):
-    """The registered adapter; the model Actor needs a model, explicit live authorization and the owner's settings."""
+def build_adapter(args, *, trials: int):
+    """The registered adapter; the model Actor needs a model, explicit live authorization and the owner's settings.
+
+    A live agent is priced here, before the run creates its store: the batch's largest possible cost, ``trials``
+    times the trial bound or a smaller ``--batch-dollars``, must fit under the monthly cap (``app.providers.admission``).
+    """
     policy = load_rule_policy(getattr(args, "rule_policy", None))
     presentation = getattr(args, "advice_presentation", None) or "expectation"
     if args.adapter not in ("model-actor", "claude-agent", "pack-actor"):
@@ -69,15 +81,19 @@ def build_adapter(args):
         raise ValueError(f"{args.adapter} needs --model (provider:model for model-actor; an API model id for claude-agent)")
     if not args.execute_live:
         raise ValueError(f"{args.adapter} makes live model calls; pass --execute-live to authorize them (declaration and ledger entry first)")
-    if args.dollars <= 0:
+    if not 0 < args.dollars < float("inf"):
         raise ValueError("a live run needs a positive --dollars bound per trial and batch")
     _backend_on_path()
     from app.config import Settings
+    from app.providers.admission import check_paid_run, subscription_price
     settings = Settings.from_env()
     if args.adapter == "claude-agent":
         # The Claude Code CLI on the owner's subscription: no API key is used; the bound is the API-equivalent price.
         return load_adapter("claude-agent", model=args.model, cli_path=settings.faultlab_claude_code_bin.strip() or None, rule_policy=policy,
-                            advice_presentation=presentation)
+                            advice_presentation=presentation, rates=subscription_price(settings, args.model).rates)
+    planned = trials * args.dollars
+    check_paid_run(settings, "actor", model=args.model,
+                   planned_usd=planned if args.batch_dollars is None else min(args.batch_dollars, planned))
     from app.providers.runtime import RuntimeProvider
     provider = RuntimeProvider(settings, live_authorized=True)
     if args.adapter == "pack-actor":
@@ -114,7 +130,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         pack = load_pack(args.pack)
-        adapter = build_adapter(args)
+        adapter = build_adapter(args, trials=len(args.scenario or pack.scenarios) * args.k)
         if not adapter.supports(pack.pack_id):
             raise ValueError(f"Adapter {adapter.adapter_id} does not drive pack {pack.pack_id}")
         referee = build_referee(args.referee, pack.pack_id)
@@ -124,25 +140,42 @@ def main(argv=None) -> int:
                            caps=caps).model_copy(update={"repetition": RepetitionPolicy(k=args.k)}) for scenario_id in scenario_ids]
     except (PackError, AdapterError, ValueError, ImportError) as error:
         print(str(error), file=sys.stderr)
-        return 2
+        return EXIT_REFUSED
     with TrialStore(args.store) as store:
         # The scheduler admits a trial only while measured plus reserved plus the trial's bound fits the batch cap, so a
         # multi-trial batch needs a cap of at least the bound times the trials (2026-10-25: one bound for both ran one trial).
-        batch_dollars = args.batch_dollars if args.batch_dollars is not None else args.dollars * len(plans) * args.k
-        batch = schedule(store, plans, name=args.name or f"{pack.pack_id} x {adapter.adapter_id}", caps=Caps(dollars=batch_dollars))
+        cap = args.batch_dollars if args.batch_dollars is not None else batch_dollars(args.dollars, len(plans) * args.k)
+        batch = schedule(store, plans, name=args.name or f"{pack.pack_id} x {adapter.adapter_id}", caps=Caps(dollars=cap))
         worker = TrialWorker(store=store, referee=referee, database_dir=args.worlds)
-        envelopes = asyncio.run(run_batch(store, batch.batch_id, worker, adapter))
+        stopped = None
+        try:
+            asyncio.run(run_batch(store, batch.batch_id, worker, adapter))
+        except AdmissionRefused as refusal:
+            stopped = {"reason": refusal.reason, "detail": refusal.detail}
+        except KeyboardInterrupt:                                     # raised once the worker has sealed the current trial
+            stopped = {"reason": INTERRUPTED, "detail": "Ctrl-C; the trials left are still READY in the store"}
+        envelopes = store.envelopes(batch_id=batch.batch_id)          # what was sealed, however the batch ended
+        missing = not_run(store, batch.batch_id, stopped["reason"] if stopped else "NOT_SEALED")
         summary = store.summary(batch_id=batch.batch_id)
         if args.bundle and envelopes:
             manifest = store.export_bundle(args.bundle, name=batch.name, batch_id=batch.batch_id)
             summary["bundle"] = {"path": args.bundle, "bundle_id": manifest.bundle_id, "manifest_digest": manifest.manifest_digest}
     summary["batch_id"] = batch.batch_id
+    summary["planned"], summary["not_run"], summary["stopped"] = sum(summary["attempts"].values()), missing, stopped
+    ran = summary["planned"] - len(missing)
     summary["trials"] = [{"attempt_id": e.attempt.attempt_id, "scenario_id": e.plan.scenario_id, "execution": e.outcome.execution,
                           "task": e.outcome.task, "reason": e.attempt.terminal_reason,
                           "violations": [f.property_id for f in e.outcome.findings if f.result == "VIOLATION"],
                           "claims": e.outcome.claims.mismatches, "faults_triggered": e.outcome.exposure.all_required_triggered}
                          for e in envelopes]
     print(json.dumps(summary, indent=2, sort_keys=True))
+    if stopped and stopped["reason"] == INTERRUPTED:
+        print(f"Interrupted: {ran} of {summary['planned']} trials ran, {len(missing)} left", file=sys.stderr)
+        return EXIT_INTERRUPTED
+    if missing:
+        why = f"{stopped['reason']}: {stopped['detail']}" if stopped else ", ".join(sorted({t["reason"] for t in missing}))
+        print(f"Batch incomplete: {ran} of {summary['planned']} trials ran, {len(missing)} did not ({why})", file=sys.stderr)
+        return EXIT_INCOMPLETE
     return 0
 
 

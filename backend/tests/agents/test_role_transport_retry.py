@@ -68,7 +68,9 @@ def setup(tmp_path, monkeypatch, responses, *, calls=40, tokens=40 * 34000, doll
                                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=20))
     def factory(**kwargs): return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     provider = RuntimeProvider(Settings(wandb_api_key='fixture-key', wandb_entity='fixture', wandb_project='project',
-                                        wandb_model=MODEL, wandb_explorer_model=MODEL, wandb_mechanic_model=MODEL),
+                                        wandb_model=MODEL, wandb_explorer_model=MODEL, wandb_mechanic_model=MODEL,
+                                        faultlab_pricing_model=MODEL, faultlab_pricing_verified=True,
+                                        faultlab_input_dollars_per_million=0.55, faultlab_output_dollars_per_million=1.65),
                                live_authorized=True, client_factory=factory)
     store.put_record('campaigns', 'campaign-own', {'configuration_hash': content_hash('configuration')})
     context = {'campaign_id': 'campaign-own', 'configuration_hash': content_hash('configuration'),

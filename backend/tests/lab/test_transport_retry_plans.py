@@ -16,6 +16,8 @@ from app.providers.runtime import RuntimeProviderError
 from test_campaign_transport_retry import Flaky, execute, learn_campaign_v1_rule
 from test_discovery_v2_flow import DELAYED, learn_campaign, owner, raw, request  # noqa: F401  (fixture)
 
+pytestmark = pytest.mark.slow(part=5)
+
 
 def test_every_new_plan_declares_the_shared_rule_and_learn_plans_the_explorer_bound(owner):
     registration = register_agent(owner.store, owner.settings, 'reference')

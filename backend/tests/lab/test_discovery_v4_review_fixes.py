@@ -26,6 +26,8 @@ from test_agent_history import Seeder, case
 from test_discovery_v3_flow import c701
 from test_discovery_v4_replay import F4_ORDERS, dev5_owner, record_sources, run_v4, v4_plan
 
+pytestmark = pytest.mark.slow(part=5)
+
 owner = flow.owner
 anyio_backend = flow.anyio_backend
 

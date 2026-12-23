@@ -19,6 +19,8 @@ from app.lab.storage import StoreConflict
 from app.main import create_app
 from test_discovery_v2_flow import learn_campaign, owner, request  # noqa: F401  (owner is a fixture)
 
+pytestmark = pytest.mark.slow(part=1)
+
 
 def test_run_options_and_every_new_learn_plan_declare_the_mechanic_rule_only_and_baseline_plans_neither(owner):
     options = build_run_options(owner.settings, owner.store)

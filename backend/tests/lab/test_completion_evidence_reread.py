@@ -17,6 +17,8 @@ from app.telemetry.worker import WeaveWorker
 from test_baseline_study import StudyRemoteDouble
 from test_completion_study import harness
 
+pytestmark = pytest.mark.slow(part=3)
+
 
 @pytest.fixture
 def anyio_backend():

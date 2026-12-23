@@ -66,8 +66,8 @@ class SpendLedger:
         Admission compares the month's committed total (settled calls at their measured cost, open
         calls at their bound) plus this call's bound against the cap.
         """
-        if not (bound_usd >= 0 and cap_usd >= 0):
-            raise ValueError("bound and cap must be non-negative")
+        if not (0 <= bound_usd < float("inf") and 0 <= cap_usd < float("inf")):
+            raise ValueError("bound and cap must be finite and non-negative")
         month = current_month(now)
         at = (now or datetime.now(timezone.utc)).isoformat()
         with closing(self._connect()) as connection:

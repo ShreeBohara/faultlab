@@ -2,7 +2,7 @@
 # Offline checks, no provider calls: backend tests, frontend unit tests, production build and browser tests.
 # Every stage runs even when an earlier one fails; a summary lists each stage's result, and the exit
 # status is non-zero if any stage failed. Name stages to run a subset, e.g. ./scripts/test.sh backend
-# (CI runs the backend and the three frontend stages as separate jobs).
+# (CI runs them as separate jobs). While you work, ./scripts/test.sh core runs all backend tests but the slow ones.
 # The browser stage starts its own dashboard on FAULTLAB_DASHBOARD_PORT (default 5173).
 # Ctrl+C stops the whole run at once (exit 130); later stages do not start.
 set -uo pipefail
@@ -10,9 +10,34 @@ trap 'printf "\nInterrupted; later stages not run.\n" >&2; exit 130' INT
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 ALL_STAGES="backend frontend build browser"
 
-# Not in ALL_STAGES: the research experiment tests (tests/experiments) run only when named.
-OPTIONAL_STAGES="experiments"
+# Not in ALL_STAGES, run only when named:
+#   core, slow1 to slow5   the backend stage in six pieces that share no test and leave none out
+#   bookings               the September bookings task's own tests (taskpacks/)
+#   scripts                the tests of four experiment runners (scripts/tests)
+#   layout                 the check that CI runs every piece on every push (backend/tests/test_suite_layout.py)
+#   experiments            the research experiment tests (tests/experiments)
+SLOW_PARTS=5
+OPTIONAL_STAGES="core slow1 slow2 slow3 slow4 slow5 bookings scripts layout experiments"
 run_backend() { cd "$ROOT/backend" && "$ROOT/.venv/bin/python" -m pytest; }
+run_core() { cd "$ROOT/backend" && "$ROOT/.venv/bin/python" -m pytest -m "not experiment and not slow"; }
+# Part N holds what is marked slow(part=N) and is in no earlier part. The last part takes every slow test that is left,
+# so one marked with a wrong part, or with none, still runs, and runs once.
+run_slow() {
+  local part="$1" earlier expression="not experiment and slow"
+  [[ "$part" -eq "$SLOW_PARTS" ]] || expression+="(part=$part)"
+  for ((earlier = 1; earlier < part; earlier++)); do expression+=" and not slow(part=$earlier)"; done
+  cd "$ROOT/backend" && "$ROOT/.venv/bin/python" -m pytest -m "$expression"
+}
+run_slow1() { run_slow 1; }
+run_slow2() { run_slow 2; }
+run_slow3() { run_slow 3; }
+run_slow4() { run_slow 4; }
+run_slow5() { run_slow 5; }
+# -B: these tests write no bytecode into the repository (taskpacks/bookings_move_with_hold/README.md).
+run_bookings() { cd "$ROOT" && "$ROOT/.venv/bin/python" -B -m pytest taskpacks/bookings_move_with_hold/tests; }
+run_scripts() { cd "$ROOT/backend" && "$ROOT/.venv/bin/python" -m pytest ../scripts/tests; }
+# Also in core. CI runs it in a second job, so that dropping core from the list there does not drop the guard with it.
+run_layout() { cd "$ROOT/backend" && "$ROOT/.venv/bin/python" -m pytest tests/test_suite_layout.py; }
 run_experiments() { cd "$ROOT/backend" && "$ROOT/.venv/bin/python" -m pytest -m experiment tests/experiments; }
 run_frontend() { cd "$ROOT/frontend" && npm test; }
 run_build() { cd "$ROOT/frontend" && npm run build; }

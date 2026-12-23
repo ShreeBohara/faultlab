@@ -12,9 +12,15 @@ transient refusal that proves no effect (the September broker's rule for a hold)
 
 from __future__ import annotations
 
+from itertools import chain
+import json
+import os
+import re
+import reprlib
 from typing import Any, Literal
+from urllib.parse import unquote
 
-from pydantic import Field, JsonValue
+from pydantic import Field, JsonValue, ValidationError
 
 from effectsafe import Evidence, Intent, Journal, JournalError, OperationState
 from faultlab.core import Caps, FaultLabError, StrictModel, canonical_json, content_hash, new_id, utc_now_text
@@ -24,6 +30,10 @@ from faultlab.lab.transport import TIMEOUT_CODE, KernelTransport, TransportResul
 RETRYABLE_STATUSES = frozenset({429, 502, 503, 504})
 INVALID_RESPONSE = "INVALID_SERVICE_RESPONSE"
 RETRYABLE_CODES = frozenset({"TRANSIENT_UNAVAILABLE", "TRANSIENT_ERROR", "TEMPORARY_UNAVAILABLE", "SERVICE_UNAVAILABLE"})
+MAX_REPORT_CHARS = 65536        # a report beyond this is not kept whole: the envelope holds it several times
+MAX_REPORT_DEPTH = 50           # nor one nested deeper than this, which the envelope could not hold at all
+_SKETCH = reprlib.Repr()        # describes any object in a few lines, however large it is
+_SKETCH.maxstring = _SKETCH.maxother = 1000
 
 
 class CapExhausted(FaultLabError):
@@ -36,6 +46,17 @@ class CapExhausted(FaultLabError):
 
 class ProtocolError(FaultLabError, ValueError):
     """The adapter asked for something the pack does not declare."""
+
+
+class AgentError(FaultLabError):
+    """The agent under test failed in its own code: whose fault it is, and what it said.
+
+    The message is sealed as evidence that people share, so what looks like a credential is taken out of it here.
+    """
+
+    def __init__(self, error_type: str, message: str, where: str = ""):
+        self.error_type, self.message, self.where = plain_text(error_type, 120), plain_text(without_secrets(message), 500), plain_text(where, 200)
+        super().__init__(f"{self.error_type}: {self.message}" + (f" ({self.where})" if self.where else ""))
 
 
 class Observation(StrictModel):
@@ -58,6 +79,9 @@ class Usage(StrictModel):
     output_tokens: int = 0
     dollars_measured: float | None = 0.0       # None once any paid call reported no cost
     ticks: int = 0
+    # Where the model numbers come from: the adapter counted them, the agent reported them, or nobody did (then the
+    # calls and tokens above are not a measured zero, and the dollars are None).
+    model_use: Literal["counted", "reported", "not_reported"] = "counted"
 
 
 class TrialSession:
@@ -67,6 +91,7 @@ class TrialSession:
         self.intent, self.transport, self.journal, self.caps = intent, transport, journal, caps
         self.max_attempts_per_call = max_attempts_per_call
         self.usage = Usage()
+        self.dollars_reported = 0.0                # what the agent itself has named so far, also when one cost was unknown
         self.observations: list[Observation] = []
         self.calls: list[dict] = []
         self.events: list[EvidenceEvent] = []
@@ -121,14 +146,42 @@ class TrialSession:
         self.account(input_tokens=input_tokens, output_tokens=output_tokens, dollars=dollars)
 
     def account(self, *, input_tokens: int = 0, output_tokens: int = 0, dollars: float | None = 0.0) -> None:
+        self._add_use(input_tokens, output_tokens, dollars)
+        if self.caps.dollars is not None and self.usage.dollars_measured is not None and self.usage.dollars_measured > self.caps.dollars:
+            raise CapExhausted("dollars", self.caps.dollars)
+
+    def _add_use(self, input_tokens: int, output_tokens: int, dollars: float | None) -> None:
         self.usage.input_tokens += int(input_tokens)
         self.usage.output_tokens += int(output_tokens)
         if dollars is None:
             self.usage.dollars_measured = None
         elif self.usage.dollars_measured is not None:
             self.usage.dollars_measured += float(dollars)
-        if self.caps.dollars is not None and self.usage.dollars_measured is not None and self.usage.dollars_measured > self.caps.dollars:
-            raise CapExhausted("dollars", self.caps.dollars)
+
+    def expect_reported_usage(self) -> None:
+        """The lab cannot see this agent's model calls: until the agent reports some, nothing is measured."""
+        self.usage.model_use, self.usage.dollars_measured = "not_reported", None
+
+    def report_usage(self, *, model_calls: int = 0, input_tokens: int = 0, output_tokens: int = 0, dollars: float | None = None) -> None:
+        """Add what the agent says it used. It is already spent, so it is recorded even beyond a cap and never ends the trial:
+        the calls are for the fixed checks to judge, and ``over_dollar_cap`` tells the adapter to let the agent only report.
+        One report without dollars leaves the trial's dollars unmeasured."""
+        self._require_open()
+        was_over = self.over_dollar_cap
+        first = self.usage.model_use == "not_reported"
+        self.usage.model_use = "reported"
+        self.usage.model_calls += model_calls
+        if first:
+            self.usage.dollars_measured = 0.0
+        self._add_use(input_tokens, output_tokens, dollars)
+        self.dollars_reported += float(dollars or 0)
+        if self.over_dollar_cap and not was_over:
+            self._event("dollar_cap_passed", {"dollars_reported": self.dollars_reported, "dollar_cap": self.caps.dollars})
+
+    @property
+    def over_dollar_cap(self) -> bool:
+        """Whether the costs the agent has reported are more than the plan allows."""
+        return self.caps.dollars is not None and self.dollars_reported > self.caps.dollars
 
     def _http_attempt(self) -> None:
         if self.caps.http_attempts is not None and self.usage.http_attempts >= self.caps.http_attempts:
@@ -213,6 +266,27 @@ class TrialSession:
                                    "observation_ids": [o.evidence_id for o in self.observations if o.call_id == call_id],
                                    "request": recorded})
         return observation
+
+    def refuse_call(self, tool: Any, inputs: Any, error_code: str, message: str) -> None:
+        """Record a call the lab refused before it became a request: no HTTP attempt, no journal entry, no observation."""
+        self._require_open()
+        self._event("call_refused", {"tool": sketch(tool, 120), "inputs": _clipped(inputs), "error_code": error_code,
+                                     "message": plain_text(message, 600)})
+
+    def agent_failed(self, error: AgentError) -> None:
+        """Record that the agent's own code raised, with its message."""
+        self._event("agent_failed", {"error_type": error.error_type, "message": error.message, "where": error.where})
+
+    def runner_replaced(self, reason: str) -> None:
+        """Record that the agent does not run in the thread and event loop of its first trials, and what that means."""
+        self._event("runner_replaced", {"reason": reason, "note": "The agent got a new thread with a new event loop. A client, lock or "
+                                        "connection it kept from before that can fail here; that is not a mistake in this trial."},
+                    plane="evaluator")
+
+    def earlier_tasks_stopped(self, reason: str) -> None:
+        """Record that work the agent had started in an earlier trial was stopped together with that trial."""
+        self._event("earlier_tasks_stopped", {"reason": reason, "note": "A client the agent made in that trial may have lost its background "
+                                              "task and can fail here; that is not a mistake in this trial."}, plane="evaluator")
 
     def _deliver(self, call_id, attempt_id, tool, contract, operation_id, result: TransportResult, reports_on: str | None,
                  request: dict | None = None) -> Observation:
@@ -332,28 +406,167 @@ class TrialSession:
         """Record a recovery-rule step an integration ran (effectsafe rules) as agent-visible evidence."""
         self._event("rule_step", {"hook": hook, **payload})
 
-    def submit(self, report: Any) -> None:
-        """Record the agent's final report exactly as handed over; validity is the referee's question."""
+    def submit(self, report: Any, problem: str | None = None) -> None:
+        """Record the agent's final report exactly as handed over; validity is the referee's question.
+
+        A report that breaks the pack's report shape is the agent's mistake, recorded with the reason. One that is not
+        JSON at all, or too deep or too long, is recorded as a description of it, and None as no report. ``problem`` is given
+        by an adapter that has read the report with ``recordable`` itself and hands over the description.
+        """
         self._require_open()
         if self.report_submitted:
             raise ProtocolError("A session takes one report")
-        if isinstance(report, StrictModel) or hasattr(report, "model_dump"):
-            report = report.model_dump(mode="json")
+        if report is None:
+            self._event("no_report", {"problem": "the agent ended without a report"})
+            return
+        report, found = recordable(report)
+        problem = problem or found
+        if problem is None:
+            problem = _shape_problem(self.pack.report_model, report)
         self.report, self.report_submitted = report, True
-        interpreted = None
-        try:
-            interpreted = self.pack.report_model.model_validate(report).model_dump(mode="json")
-        except (TypeError, ValueError):
-            pass
-        self._event("claim", {"report": report, "valid_shape": interpreted is not None})
+        self._event("claim", {"report": report, "valid_shape": problem is None, **({"problem": problem} if problem else {})})
 
     def close(self) -> None:
         self.closed = True
 
 
 def canonical_payload(pinned: str) -> dict:
-    import json
     return json.loads(pinned)
 
 
-__all__ = ["CapExhausted", "Observation", "ProtocolError", "RETRYABLE_CODES", "RETRYABLE_STATUSES", "TrialSession", "Usage"]
+def plain_text(value: Any, limit: int) -> str:
+    """``value`` as text that can always be sealed: valid Unicode, at most ``limit`` characters, whatever the object does."""
+    try:
+        text = value if isinstance(value, str) else str(value)
+    except Exception:
+        text = f"<a {type(value).__name__} that cannot be shown>"
+    text = text.encode("utf-8", "replace").decode("utf-8")
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+# Environment variables are matched widely: here a false hit only hides a word. PWD and OLDPWD are folders.
+_SECRET_VARIABLE = re.compile(
+    r"(?i)(?!(?:OLD)?PWD\Z)(?:[\w-]*(?:key|token|secret|passw(?:or)?d|passphrase|(?<![a-z])pass|pwd|credential|authorization|cookie|signature)s?(?:[_-][\w-]*)?"
+    r"|(?:.*[_-])?(?:auth|pat|dsn|conn(?:ection)?_?str(?:ing)?)(?:[_-].*)?)")
+_URL_PASSWORD = re.compile(r"[a-zA-Z][\w+.-]*://[^:/@\s]*:([^\s]+)@")
+# In a text, a name that always means a secret hides whatever follows it. ``key``, ``token`` and ``signature`` are also ordinary
+# words, so they hide only a value that looks like a credential: at least 12 characters without a space, letters and digits mixed.
+_ALWAYS = (r"(?:(?:api|access|secret|private|auth|client|(?<![a-z])sign(?:ing)?|encryption|master|service|account|storage|subscription|license|session"
+           r"|refresh|(?<![a-z])id|bearer|bot|csrf|xsrf|security|deploy|personal|ssh|webhook|shared|admin|app|consumer)[ _-]?(?:keys?|token(?!s))"
+           r"|secrets?|passw(?:or)?ds?|passphrase|(?<![a-z])pwd|[_-]pass|credentials?|authorization|cookies?)(?![a-z])(?:[_-][\w-]{0,40})?")
+_VALUE = r"(?:'[^']*'|\"[^\"]*\"|(?!bearer |basic )[^\s,;)}\]]+)"
+_LIKE_A_KEY = r"(?=['\"]?[^\s'\"]{0,200}[a-z])(?=['\"]?[^\s'\"]{0,200}\d)(?:'[^\s']{12,}'|\"[^\s\"]{12,}\"|[^\s,;)}\]'\"]{12,})"
+_SECRETS = (
+    (re.compile(r"-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*-----|\Z)", re.S), "[removed]"),
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s'\"<>]*@"), r"\1[removed]@"),       # a user and password in a URL, up to its last @
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s?#'\"<>]*)[?#][^\s'\"<>]*"), r"\1?[removed]"),        # its query, where signed links keep keys
+    (re.compile(r"(?i)((?:proxy-)?authorization|(?:set-)?cookie)(['\"]?\s*[:=]\s*)[^\r\n]*"), r"\1\2[removed]"),   # a header, to the line's end
+    (re.compile(r"\b((?i:bearer|basic))\s+(?=[\w.~+/=-]*(?:\d|[a-z][A-Z]))[\w.~+/=-]{8,}"), r"\1 [removed]"),
+    (re.compile(rf"(?i)({_ALWAYS}['\"]?\s*[:=]\s*){_VALUE}"), r"\1[removed]"),
+    (re.compile(rf"(\b[A-Z0-9_]*(?:KEY|TOKEN)\s*=\s*)(?!['\"]?\d+\b){_VALUE}"), r"\1[removed]"),               # set like a variable: GITHUB_TOKEN=...
+    (re.compile(rf"(?i)((?<![a-z])pass\s*[:=]\s*)(?=\S*\d){_VALUE}"), r"\1[removed]"),
+    (re.compile(rf"(?i)((?:key|token|signature)(?:[_-][\w-]{{0,40}})?['\"]?\s*[:=]\s*){_LIKE_A_KEY}"), r"\1[removed]"),
+    (re.compile(r"\b(?:sk|pk|rk|hf)[-_](?=[\w*.-]*[\d*])[\w*.-]{12,}"), "[removed]"),
+    (re.compile(r"\b(?:gh[pousr]_|github_pat_|glpat-|xox[a-z]-|AIza)[\w*.-]{12,}|\b(?:AKIA[A-Z\d*]{12,}|ASIA[A-Z\d]{16}\b)"), "[removed]"),
+    (re.compile(r"\b(?:hf_[A-Za-z\d]{30,}|[spr]k_(?:live|test)_[A-Za-z\d]{10,})"), "[removed]"),        # these may be letters only
+    (re.compile(r"\b(?:gsk_|xai-|pplx-|nvapi-|r8_|wandb_v1_)[\w-]{30,}"), "[removed]"),              # model providers' keys: 37 characters and more
+    (re.compile(r"\beyJ[\w-]+\.[\w-]+\.[\w-]*"), "[removed]"),                                      # a signed web token
+)
+
+
+def without_secrets(text: Any) -> str:
+    """``text`` without what looks like a credential: known shapes, and the values of environment variables named like one.
+
+    A safety net, not a guarantee: a secret of an unknown shape that the agent did not read from such a variable stays.
+    """
+    text = plain_text(text, 5000)
+    values = set()
+    for name, value in os.environ.items():
+        if len(value) >= 6 and _SECRET_VARIABLE.fullmatch(name):
+            values.add(value)
+        password = _URL_PASSWORD.match(value)          # such as DATABASE_URL, whatever the variable is called
+        if password and len(password[1]) >= 4:
+            values |= {password[1], unquote(password[1])}
+    for value in sorted(values, key=len, reverse=True):
+        text = text.replace(value, "[removed]")
+    for pattern, replacement in _SECRETS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def _clipped(value: Any, limit: int = 2000) -> JsonValue:
+    """A value for the record: itself when it is small JSON, otherwise a clipped description."""
+    try:
+        _check_extent(value)
+        text = canonical_json(value)
+        text.encode("utf-8")
+        if len(text) <= limit:
+            return json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        pass
+    return sketch(value, limit)
+
+
+def sketch(value: Any, limit: int) -> str:
+    """A short description of any object, however large, deep or odd it is."""
+    try:
+        return plain_text(value if isinstance(value, str) else _SKETCH.repr(value), limit)
+    except Exception:
+        return f"<a {type(value).__name__} that cannot be shown>"
+
+
+class _TooMuch(ValueError):
+    """A report that is deeper or longer than the record can hold."""
+
+
+def _check_extent(value: Any) -> None:
+    """Refuse a report that is too deep or too long before it is written out: writing it could take for ever and never let go."""
+    left, waiting = MAX_REPORT_CHARS, [iter((value,))]
+    while waiting:
+        for item in waiting[-1]:
+            left -= len(item) if isinstance(item, str) else 1
+            if left < 0:
+                raise _TooMuch(f"the report is more than {MAX_REPORT_CHARS} characters long")
+            if isinstance(item, (dict, list, tuple)):
+                if len(waiting) > MAX_REPORT_DEPTH:
+                    raise _TooMuch(f"the report is more than {MAX_REPORT_DEPTH} levels deep")
+                waiting.append(chain.from_iterable(item.items()) if isinstance(item, dict) else iter(item))
+                break
+        else:
+            waiting.pop()
+
+
+def recordable(report: Any) -> tuple[Any, str | None]:
+    """The report as plain JSON, or a description of it and why it is not one."""
+    try:
+        if hasattr(report, "model_dump"):
+            report = report.model_dump(mode="json")
+        _check_extent(report)
+        text = canonical_json(report)
+        text.encode("utf-8")
+        if len(text) > MAX_REPORT_CHARS:
+            raise _TooMuch(f"the report is more than {MAX_REPORT_CHARS} characters long")
+        report = json.loads(text)
+        _check_extent(report)                          # again, now that the models inside it are written out
+    except Exception as error:
+        problem = str(error) if isinstance(error, _TooMuch) else f"the report is not JSON: {plain_text(error, 300)}"
+        return sketch(report, 2000), problem
+    return report, None
+
+
+def _shape_problem(model: type[StrictModel], report: Any) -> str | None:
+    """Why the report does not follow its schema, in one line per field, or None."""
+    if not isinstance(report, dict):
+        return f"the report is a {type(report).__name__}, not a dict"
+    try:
+        model.model_validate(report)
+        return None
+    except ValidationError as error:
+        issues = error.errors(include_input=False, include_context=False, include_url=False)
+        return plain_text("; ".join(f"{'.'.join(map(str, issue['loc'])) or 'report'}: {issue['msg']}" for issue in issues[:8]), 1000)
+    except (TypeError, ValueError) as error:
+        return plain_text(error, 1000)
+
+
+__all__ = ["AgentError", "CapExhausted", "Observation", "ProtocolError", "RETRYABLE_CODES", "RETRYABLE_STATUSES", "TrialSession", "Usage",
+           "plain_text", "recordable", "sketch"]

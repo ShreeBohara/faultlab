@@ -31,6 +31,8 @@ from test_planned_agent_execution import planned_campaign, runtime
 from test_native_transport_retry import Lossy, checker, load, rewrite_report_tick
 from test_agent_history import Seeder, case, owner, seed_screen  # noqa: F401  (owner is a fixture)
 
+pytestmark = pytest.mark.slow(part=4)
+
 ROOT = Path(__file__).resolve().parents[3]
 V2_LABEL = 'smolagents ToolCallingAgent - adapter v2 (short evidence labels, strict final report turn)'
 # external_agent.py (native adapter v1) as it was before adapter v2 existed: v2 imports it and never changes it.

@@ -26,6 +26,8 @@ from faultlab.referee.bookings import BookingsReferee
 from faultlab.research import bookings_give_up as gu
 from faultlab.research.bookings_draw import case_space, draw, pack_with, playable, scenario
 
+pytestmark = pytest.mark.slow(part=4)
+
 MODEL = "anthropic:claude-test-model"
 FINISHABLE_PUBLIC = {"hk-dev-1", "hk-dev-2", "hk-dev-3", "hk-dev-5", "hk-dev-6", "hk-dev-8"}
 

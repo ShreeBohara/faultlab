@@ -19,7 +19,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from effectsafe.journal import Journal
+from effectsafe.journal import Journal, UnknownOperation, UnsafeResend
 
 Condition = Literal["always", "receipt_missing", "pending", "outcome_uncertain", "terminal_failure", "succeeded"]
 Op = Literal["read_status", "wait", "retry_original", "require_receipt", "report_terminal_failure", "defer_unresolved", "require_label", "advise_label"]
@@ -87,9 +87,11 @@ class HookResult(BaseModel):
 
 
 def _state(journal: Journal, operation: str):
+    """None for an operation that was never prepared. Any other error is raised: a journal that cannot be read must not
+    look like one in which nothing is uncertain."""
     try:
         return journal.operation(operation)["state"]
-    except Exception:
+    except UnknownOperation:
         return None
 
 
@@ -164,7 +166,10 @@ class Interpreter:
                     if state is None or state.attempts == 0 or state.outcome == "FAILED":
                         result.reasons.append("POLICY_PRECONDITION_UNMET")
                     else:
-                        await self.executor.resend(target)
+                        try:
+                            await self.executor.resend(target)
+                        except UnsafeResend:           # the journal's answer, not a failure: the other steps and rules still count
+                            result.reasons.append(f"UNSAFE_RESEND_REFUSED:{target}")
                 elif step.op == "require_receipt":
                     requirements.append(target)
                 elif step.op == "require_label":

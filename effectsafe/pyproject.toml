@@ -1,0 +1,55 @@
+# Packaging only: how `effectsafe` is built. Build both distributions with ./packaging/build.sh from the repository root.
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "effectsafe"
+dynamic = ["version"]
+description = "Make an AI agent's actions safe to retry: one identity per action, the exact bytes kept, and honest unknown outcomes."
+readme = { content-type = "text/markdown", text = """
+# effectsafe
+
+A small library for AI agents that change things. Each action keeps one identity and the exact bytes that were sent, so
+an agent can tell "it happened", "it did not happen" and "we do not know yet" apart, and resend only when that is safe.
+
+**Alpha:** interfaces may change in any release. macOS and Linux, Python 3.12 or newer.
+
+It is developed with [FaultLab](https://github.com/ShreeBohara/faultlab), which uses it to test agents. Report security
+problems through GitHub's private advisories on that repository.
+""" }
+requires-python = ">=3.12"
+license = "Apache-2.0"
+authors = [{ name = "Shree Bohara" }]
+keywords = ["ai-agents", "idempotency", "retries", "reliability"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Libraries",
+]
+dependencies = ["pydantic>=2.12"]
+
+[project.urls]
+Homepage = "https://github.com/ShreeBohara/faultlab"
+Issues = "https://github.com/ShreeBohara/faultlab/issues"
+Security = "https://github.com/ShreeBohara/faultlab/security/advisories"
+
+[tool.hatch.version]
+path = "__init__.py"
+
+# This file sits inside the package it builds: the modules beside it become `effectsafe/`.
+[tool.hatch.build]
+include = ["/*.py"]
+
+[tool.hatch.build.targets.wheel.sources]
+"" = "effectsafe"
+
+# The repository has one licence file, one folder up. The source archive takes a copy, and the wheel is built from that
+# archive, so build through ./packaging/build.sh: a wheel built straight from this folder has no licence file.
+[tool.hatch.build.targets.sdist.force-include]
+"../LICENSE" = "LICENSE"

@@ -14,6 +14,8 @@ from app.lab.reachability import caller_model_for, label_recipe
 from app.lab.storage import LabStore
 from test_evaluation import cases, setup
 
+pytestmark = pytest.mark.slow(part=4)
+
 FIXTURE = Path(__file__).resolve().parents[1] / 'fixtures' / 'c701e850_explorer_outputs.json'
 
 

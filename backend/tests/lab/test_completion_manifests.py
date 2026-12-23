@@ -29,6 +29,8 @@ from app.lab.storage import StoreConflict
 from app.providers.runtime import RuntimeGeneration
 from test_completion_study import CompletionFixtureProvider, harness
 
+pytestmark = pytest.mark.slow(part=1)
+
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 V4 = 'faultlab-actor-context/v4-indexed-evidence'
 OLD_MANIFEST_HASH = '7ab9368e7e86ec7f32fe6c57e99b8530853326f18d10f3687581be024aa38483'

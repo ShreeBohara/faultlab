@@ -6,8 +6,11 @@ import shutil
 import subprocess
 import sys
 
+import pytest
+
 from app.local_agents.report import write_report
 
+pytestmark = pytest.mark.slow(part=2)
 
 ROOT = Path(__file__).resolve().parents[3]
 GUARDED_ENTRY = '''
