@@ -1,4 +1,5 @@
 """``faultlab run --agent``: a user's own agent from the command line, scored, with an exit code that tells the truth."""
+import ast
 from datetime import date
 import json
 from pathlib import Path
@@ -176,6 +177,32 @@ def test_replay_refuses_bookings_and_says_why(run, tmp_path, capsys):
     result(run, "--adapter", "reference-bookings", "--scenario", "hk-dev-1", pack=BOOKINGS)
     assert cli.main(["replay", str(tmp_path / "trials.sqlite3"), "--store", str(tmp_path / "again.sqlite3")]) == 2
     assert "works only for orders.upgrade_then_confirm/v1" in capsys.readouterr().err and not (tmp_path / "again.sqlite3").exists()
+
+
+def test_the_adapters_import_nothing_of_the_command_line_or_the_report():
+    """The record of an agent's code follows these imports, also those inside a function. A new word on a page must not change it."""
+    package = ROOT / "faultlab"
+
+    def file_of(name):
+        path = ROOT / Path(*name.split("."))
+        return next((file for file in (path / "__init__.py", path.with_suffix(".py")) if file.is_file()), None)
+
+    def imported(file):
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom):
+                assert node.level == 0, f"{file}: this test does not follow relative imports"
+                yield from (node.module, *(f"{node.module}.{alias.name}" for alias in node.names))
+            elif isinstance(node, ast.Import):
+                yield from (alias.name for alias in node.names)
+    seen, to_read = set(), sorted((package / "adapters").glob("*.py"))
+    while to_read:
+        file = to_read.pop()
+        if file not in seen:
+            seen.add(file)
+            to_read += [found for name in imported(file) if name.split(".")[0] == "faultlab" and (found := file_of(name))]
+    names = {file.relative_to(package).as_posix() for file in seen}
+    assert {"surroundings.py", "adapters/registry.py", "lab/session.py"} <= names                      # the search does follow imports
+    assert not [name for name in names if name.startswith("view/") or name in ("__main__.py", "report.py", "lab/cli.py")]
 
 
 # -- an installed FaultLab offers only what works there ---------------------------------------------------------------

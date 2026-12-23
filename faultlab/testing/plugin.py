@@ -136,7 +136,7 @@ class Lab:
         limit by default. ``batch_dollars`` caps the whole batch and defaults to that bound for every planned trial, so by default no
         trial is refused for lack of budget.
         """
-        from faultlab.__main__ import foreign_package
+        from faultlab.surroundings import foreign_package
         if problem := foreign_package():
             raise RuntimeError(problem)
         import asyncio

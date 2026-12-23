@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from importlib import import_module
 
-from faultlab.__main__ import in_repository
 from faultlab.adapters.base import BaseAdapter
 from faultlab.core.errors import FaultLabError
+from faultlab.surroundings import in_repository
 
 ADAPTERS: dict[str, tuple[str, str]] = {
     "reference-orders": ("faultlab.adapters.reference", "ReferenceOrdersAdapter"),
