@@ -25,6 +25,7 @@ from faultlab.agents.task import POLL_SECONDS, Bridge, limits_for
 from faultlab.core import FaultLabError
 from faultlab.lab.session import AgentError, ProtocolError, TrialSession
 
+END_SECONDS = 30.0              # for the end of the process; it needs hardly more than GRACE_SECONDS
 LOAD_SECONDS = 120.0            # the most the agent's file may take to load: a large library on a cold disk can take a minute
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 NO_MESSAGE = "the agent's process sent something that is not a message"
@@ -185,11 +186,6 @@ class FilesChanged(FaultLabError):
                          "Start the program again.")
 
 
-def _tell(session: TrialSession, what: str) -> None:
-    """Starting and ending the process is not the agent's time. ``agent_starts`` and ``agent_ends`` come with package 3."""
-    getattr(session, what, lambda: None)()
-
-
 def _texts(entries: list) -> list[str]:
     """Without what Python ignores as well: a ``Path`` on ``sys.path``, for example."""
     return [entry for entry in entries if isinstance(entry, str)]
@@ -243,6 +239,7 @@ class PathAgent(OwnAgent):
         session.expect_reported_usage()
         bridge = Bridge(session, brief, limits_for(session, brief), folders=self._folders)
         self.own_files, self.wrong_file = self._loaded_first, None              # first: starting the process can fail
+        session.agent_prepares(LOAD_SECONDS + END_SECONDS)                      # starting and ending the process is not its time
         process, ready = AgentProcess(self._file, self._name, self._also, self._earlier), False
         try:
             try:
@@ -252,7 +249,7 @@ class PathAgent(OwnAgent):
                     raise FilesChanged({}, {self._file.name: ""}) from None
                 raise AgentError("AgentLoadError", self._folders.text(str(refused))) from None
             ready = True
-            _tell(session, "agent_starts")
+            session.agent_starts()
             await process.send({"answers": TRIAL, "pack_id": brief.pack_id, "limits": bridge.limits,
                                 "intent": {key: session.intent[key] for key in ("task_text", *brief.details)}})
             report, problem = await self._answer(process, bridge)
@@ -271,7 +268,7 @@ class PathAgent(OwnAgent):
             raise
         finally:
             if ready:
-                _tell(session, "agent_ends")
+                session.agent_ends(END_SECONDS)
             bridge.close("The trial has ended")
             if ready or process.ran:
                 self.own_files = {**self._beside, **process.ran}

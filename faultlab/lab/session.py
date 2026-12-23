@@ -140,10 +140,15 @@ class TrialSession:
         """The worker hands over the wall limit of this trial, which ``agent_starts`` and ``agent_ends`` begin anew."""
         self._limit, self._limit_seconds, self._clock = limit, seconds, clock
 
+    def agent_prepares(self, seconds: float) -> None:
+        """For an adapter whose preparation has a limit of its own: from now on this one holds, until ``agent_starts``."""
+        if self.agent_started is None and self.agent_ended is None and self._limit_begins_anew(seconds):
+            self.on_the_agents_time = False
+
     def agent_starts(self) -> None:
         """For an adapter that has something to prepare, such as a process: the agent has its task now.
 
-        Its time and its whole wall limit begin here. Until then the same limit holds for the preparation; an adapter whose
+        Its time and its whole wall limit begin here. Until then the same limit holds for the preparation, or that of ``agent_prepares``; an adapter whose
         preparation fails or is cut off raises an error of its own. An adapter that never calls this is timed from the
         beginning. Only the first call counts. To be called on the lab's own event loop, like everything of a session.
         """
@@ -151,24 +156,24 @@ class TrialSession:
             self.on_the_agents_time = self._limit_begins_anew()
             self.agent_started = self._clock() if self._limit is not None else 0.0
 
-    def agent_ends(self) -> None:
+    def agent_ends(self, seconds: float | None = None) -> None:
         """The agent's report has arrived: what the adapter still does, such as ending a process, is not the agent's time.
 
-        That work gets the same limit once more. Only the first call counts. From here on tool calls, waits and model calls are
+        That work gets the same limit once more, or ``seconds``. Only the first call counts. From here on tool calls, waits and model calls are
         refused with ``AgentHasEnded``, because their time would not count; the report and costs can still be handed in.
         """
         if self.agent_ended is None:
-            if self._limit_begins_anew():
+            if self._limit_begins_anew(seconds):
                 self.on_the_agents_time = False
             self.agent_ended = self._clock() if self._limit is not None else 0.0
 
-    def _limit_begins_anew(self) -> bool:
+    def _limit_begins_anew(self, seconds: float | None = None) -> bool:
         """False when the limit has run out already, also if nobody was told yet: then there is no new time."""
         if self._limit is None:
             return True
         if self._limit.expired() or self._clock() >= self._limit.when():
             return False
-        self._limit.reschedule(self._clock() + self._limit_seconds)
+        self._limit.reschedule(self._clock() + (self._limit_seconds if seconds is None else seconds))
         return True
 
     # -- evidence --------------------------------------------------------------------------------------

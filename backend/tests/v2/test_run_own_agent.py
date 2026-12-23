@@ -4,8 +4,11 @@ from datetime import date
 import json
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import sys
+import textwrap
+import time
 import tomllib
 from types import SimpleNamespace
 
@@ -13,7 +16,9 @@ import pytest
 
 from faultlab import __main__ as cli
 from faultlab.adapters import registry
+from faultlab.agents import process
 from faultlab.lab import TrialStore, cli as run_cli
+from faultlab.lab.worker import FILES_CHANGED, OTHER_AGENTS_FILE
 from faultlab.view import judge
 from faultlab.view.names import BOOKINGS, ORDERS
 
@@ -129,12 +134,69 @@ def test_what_the_agent_prints_never_ends_up_in_the_json(tmp_path):
         assert words in done.stderr and words not in done.stdout
 
 
-def test_a_program_that_calls_the_command_gets_its_output_back(run, capsys):
-    before = sys.stdout
-    code, summary, err = result(run, "--agent", f"{OTHERS}:prints", "--scenario", "dev-1")
-    assert code == 0 and "from print" in err and sys.stdout is before
-    print("mine again")
-    assert capsys.readouterr().out == "mine again\n"
+def test_a_program_that_calls_the_command_gets_its_output_back(tmp_path, capfd, monkeypatch):
+    """With a real standard output, as a program has it: the agent prints in a process of its own, which knows no other."""
+    before = open(1, "w", closefd=False)
+    monkeypatch.setattr(sys, "stdout", before)
+    code = cli.main(["run", "--store", str(tmp_path / "s.sqlite3"), "--pack", ORDERS, "--agent", f"{OTHERS}:prints", "--scenario", "dev-1", "--json"])
+    out, err = capfd.readouterr()
+    assert code == 0 and json.loads(out)["exit_code"] == 0 and "from print" in err and sys.stdout is before
+    print("mine again", flush=True)
+    assert capfd.readouterr().out == "mine again\n"
+
+
+def test_ctrl_c_while_the_file_loads_for_the_first_time_is_one_sentence(tmp_path):
+    (tmp_path / "my_agent.py").write_text("from pathlib import Path\nimport time\nPath(__file__).with_name('loads').touch()\ntime.sleep(600)\n")
+    command = subprocess.Popen([sys.executable, "-m", "faultlab", "run", "--store", str(tmp_path / "s.sqlite3"), "--pack", ORDERS, "--agent",
+                                f"{tmp_path / 'my_agent.py'}:agent"], cwd=ROOT, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        end = time.monotonic() + 60
+        while not (tmp_path / "loads").exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        command.send_signal(signal.SIGINT)
+        _, err = command.communicate(timeout=60)
+    finally:
+        command.kill()
+    assert command.returncode == 130 and err == "Interrupted before the first trial: nothing ran\n" and not (tmp_path / "s.sqlite3").exists()
+
+
+# -- an agent whose trial has no result, but not through a fault of the agent ------------------------------------------------------------------
+
+@pytest.mark.parametrize("code, options, words", [
+    ("""from pathlib import Path
+        import time
+        SEEN = Path(__file__).with_name("loaded once")
+        if SEEN.exists(): time.sleep(600)
+        SEEN.touch()
+        def agent(task): return {}""", (), "the agent's process never got ready, so the agent did not get its task. Either its file took more than two minutes to load"),
+    ("""from pathlib import Path
+        def agent(task):
+            with open(__file__, "a") as file: file.write("# more")
+            raise ValueError("the first trial")""", ("--k", "2"),
+     "a file of the agent changed during the run, so this trial did not have the same code as the others: `my_agent.py changed after"),
+    ("""from pathlib import Path
+        import sys
+        sys.path.insert(0, str(Path(__file__).parent / "src"))
+        def agent(task):
+            Path(__file__).with_name("src").mkdir(exist_ok=True)
+            with open(Path(__file__).parent / "src/faultlab_test_late.py", "a") as file: file.write("# more")
+            import faultlab_test_late
+            raise ValueError("the first trial")""", ("--k", "2"),
+     "a file of the agent changed during the run, so this trial did not have the same code as the others: `src/faultlab_test_late.py changed after"),
+], ids=["not ready", "changed file", "changed helper"])
+def test_the_page_says_in_plain_words_why_a_trial_of_an_agent_has_no_result(run, tmp_path, capsys, monkeypatch, code, options, words):
+    monkeypatch.setattr(process, "LOAD_SECONDS", 5 if not options else process.LOAD_SECONDS)
+    (tmp_path / "my_agent.py").write_text(textwrap.dedent("        " + code))
+    status, out, _ = run("--agent", f"{tmp_path / 'my_agent.py'}:agent", "--scenario", "dev-1", *options)
+    changed = "--k" in options
+    notes = [envelope.source.notes for envelope in TrialStore(tmp_path / "trials.sqlite3").envelopes()][-1]
+    assert (FILES_CHANGED in notes) == changed and OTHER_AGENTS_FILE not in notes
+    assert status == (4 if changed else 3)                                     # in one of them, the first trial did crash
+    assert cli.main(["report", str(tmp_path / "trials.sqlite3")]) == 0
+    page = capsys.readouterr().out
+    assert f"Not scored: {words}" in page and "ADAPTER_ERROR" not in page
+    assert "another agent" not in page and "WrongHelperFile" not in page
+    assert ("own code raised `ValueError`" in page) == changed and page.count("own code raised") == (page.count("own code raised `ValueError`"))
 
 
 # -- refused in one sentence, with nothing left behind ----------------------------------------------------------------

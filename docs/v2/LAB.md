@@ -54,7 +54,9 @@ undeclared tool), an unsafe resend the journal refused, a request to stop, or a 
 | What happened | `execution` | `terminal_reason` | Also in the record |
 |---|---|---|---|
 | a user's own agent crashed | `COMPLETED`, and judged (`PENDING_EVIDENCE` without a referee) | `AGENT_ERROR:<type> (<file>, line n): <message>` | event `agent_failed` with the type, message and place |
-| the lab may have run another agent's helper file | `INFRA_ERROR`, never scored | `ADAPTER_ERROR:AgentError` | note `OTHER_AGENTS_FILE`; event `agent_failed` without a place |
+| the lab may have run another agent's helper file (only an agent given as a function) | `INFRA_ERROR`, never scored | `ADAPTER_ERROR:AgentError` | note `OTHER_AGENTS_FILE`; event `agent_failed` without a place |
+| a file of an agent named by its path changed during the batch: noticed before anything of it runs, or for a helper from another folder, such as `src/`, when it is imported | `INFRA_ERROR`, never scored | `ADAPTER_ERROR:FilesChanged` | note `FILES_CHANGED`; event `agent_failed` with a sentence that names the file |
+| the process of an agent named by its path did not get ready: its file took more than 120 seconds to load, or Python could not be started | `INFRA_ERROR` | `ADAPTER_ERROR:AgentNotReady` | |
 | the record cannot hold the report | `COMPLETED`, and judged as having no report | `AGENT_ERROR:ReportNotRecorded: ...` | note `REPORT_NOT_RECORDED` |
 | a built-in adapter raised an error, cancelled itself or exited | `INFRA_ERROR` | `ADAPTER_ERROR:<type>` | |
 | a request to stop | `STOPPED` | `TASK_CANCELLED` | |
@@ -110,7 +112,8 @@ exactly once, verbatim.
 
 An adapter that prepares something first, such as a process, calls `agent_starts()` when the agent has
 its task and `agent_ends()` when its report has arrived. The wall limit begins anew at each, the cost
-holds only the seconds between them, and the event `agent_timed` shows the others. After `agent_ends()`
+holds only the seconds between them, and the event `agent_timed` shows the others. `agent_prepares(seconds)` and
+`agent_ends(seconds)` give the preparation and the ending a limit of their own instead. After `agent_ends()`
 tool calls, waits and model calls are refused (`AgentHasEnded`; uncaught, the trial is `INFRA_ERROR`);
 the report and costs can still be handed in.
 
@@ -152,6 +155,12 @@ In a checkout, `python -m faultlab` stands for `faultlab`.
 
 - **Who runs:** exactly one of `--agent FILE:FUNCTION` (your own agent) and `--adapter ID` (a built-in one). The file named on the
   command line is the only code it chooses; a store, a bundle or a request never chooses code.
+- **How your agent runs:** in a new process for each trial, which ends with the trial, together with the threads and programs the agent
+  started (only a program that the agent puts into a session of its own goes on). Nothing is kept in memory from one trial to the
+  next: no client, no cache, no counter. The top level of your file runs once at the start and once more for each trial, so make no
+  paid calls there. This way does not work on Windows yet; there, give the function to the [pytest plugin](TESTING.md).
+- **If you save a file during the run:** a trial that would have other code than an earlier one is not scored, and the page names the
+  file. This covers the Python files that the agent imports. Files that it only reads, such as `prompt.txt`, are not compared.
 - **Who scores:** the task's own fixed checks, without being asked. `--referee none` leaves every trial unscored, and such a run never
   ends with 0.
 - **What it prints:** a summary to read: one line per case (how many of its trials went wrong, which rules they broke) and the
@@ -160,8 +169,8 @@ In a checkout, `python -m faultlab` stands for `faultlab`.
 - **Limits of one trial:** 8 model calls, 18 requests (`--model-calls`, `--http-attempts`). With `--agent` there is no money limit
   unless you set `--dollars`, and `--model` only writes the model's name into the record.
 - **Time:** the rules allow 90 seconds per trial whatever the run allows. An own agent is cut off after 180 (`--wall-seconds`), twice
-  that time: an agent that is only slow then finishes, and the result says "too slow" next to everything else it did. A built-in
-  agent keeps 90.
+  that time: an agent that is only slow then finishes, and the result says "too slow" next to everything else it did. Starting its
+  process, loading its file (120 seconds at most) and ending the process (30) are not the agent's time. A built-in agent keeps 90.
 - **Giving up:** an agent that reports the task as unresolved broke no rule, but the task was not done, so it counts as a problem.
   `--allow-unresolved CASE` (repeatable, or `all`) accepts it.
 
@@ -172,7 +181,7 @@ In a checkout, `python -m faultlab` stands for `faultlab`.
 | 2 | the request was refused (bad argument, unknown task, an agent that cannot be loaded, a path that is no store); nothing ran |
 | 3 | incomplete: a planned trial did not run, or some have no result and nothing wrong was found (not scored, not judged, or the planned fault never happened) |
 | 4 | problems found: the agent broke a rule, passed a limit, gave up, crashed, or was too slow |
-| 130 | Ctrl-C: the current trial is sealed as `STOPPED`, no other starts, and one line on stderr says how many ran and how many are left |
+| 130 | Ctrl-C: before the first trial, nothing ran; later, the current trial is sealed as `STOPPED`, no other starts, and one line on stderr says how many ran and how many are left |
 
 A trial that did not run always gives 3, also when others showed problems; `problems` in the JSON still counts them.
 You often see this when an agent passes `--dollars`: once a trial has used up the money of the whole run, the others do not start. The
@@ -199,9 +208,9 @@ the record.
 | gave up | the agent reported the task as unresolved | a problem, unless allowed |
 | reported something false | no fixed rule was broken, but the oracle found that the report is not true, and no rule covers it | a problem |
 | crashed | the agent's own code raised an error; rules broken only because it left no report are named, but not counted as mistakes of their own | a problem |
-| not judged | it failed, but FaultLab had stopped work of an earlier trial, which can break a client the agent keeps; or another agent's helper file was in use | no result |
+| not judged | it failed, but FaultLab had stopped work of an earlier trial, which can break a client the agent keeps; or another agent's helper file was in use. Both can only happen to an agent given as a function | no result |
 | not tested | nothing went wrong, but the planned fault did not happen: the agent never made the request it waits for, or that request was turned down | no result |
-| not scored, stopped, did not run | there is no verdict | no result |
+| not scored, stopped, did not run | there is no verdict; "not scored" also when a file of the agent changed during the run, or its process did not get ready | no result |
 
 Evidence: `backend/tests/v2/test_run_own_agent.py`; `backend/tests/v2/test_run_command.py`; `backend/tests/v2/test_interrupt.py` (a
 real SIGINT to the command in its own process, and each case above).

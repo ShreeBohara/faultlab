@@ -1,8 +1,10 @@
 """What the record says when the agent under test fails: whose failure it was, what is missing and why; and the batch goes on."""
 import asyncio
 import contextlib
+import functools
 import os
 from pathlib import Path
+import runpy
 import sys
 import time
 
@@ -15,7 +17,7 @@ from faultlab.core import Caps
 from faultlab.evidence import EnvSpec, validate_structure
 from faultlab.lab import AdmissionRefused, TrialStore, TrialWorker, run_batch, schedule
 from faultlab.lab.session import AgentError, AgentHasEnded
-from faultlab.lab.worker import OTHER_AGENTS_FILE
+from faultlab.lab.worker import FILES_CHANGED, OTHER_AGENTS_FILE
 from faultlab.packs import load_pack
 from faultlab.referee.bookings import BookingsReferee
 from faultlab.referee.legacy import LegacyOrdersReferee
@@ -133,10 +135,13 @@ def test_a_wrong_helper_file_and_a_crash_side_by_side(store, tmp_path, clean_imp
         (tmp_path / folder).mkdir()
         (tmp_path / folder / "helper_of_two.py").write_text(f"WHERE = {folder!r}\n")
         (tmp_path / folder / "two_agent.py").write_text(
-            "class WrongHelperFile(Exception): pass\ndef agent(task):\n    __import__('helper_of' + '_two')\n    " + end + "\n")
+            "import os, sys\nclass WrongHelperFile(Exception): pass\ndef agent(task):\n    sys.path.insert(0, os.path.dirname(__file__))\n"
+            "    __import__('helper_of' + '_two')\n    " + end + "\n")
+    # Two functions share this program. Two agents named by their path do not: each trial has a process of its own.
+    one, two = (load_agent(runpy.run_path(str(tmp_path / folder / "two_agent.py"))["agent"]) for folder in "ab")
     if not counts:
-        load_agent(f"{tmp_path / 'a' / 'two_agent.py'}:agent")
-    first, second = trials(store, load_agent(f"{tmp_path / 'b' / 'two_agent.py'}:agent"), count=2)
+        trials(store, one)
+    first, second = trials(store, two, count=2)[-2:]
     assert sys.modules["helper_of_two"].WHERE == ("b" if counts else "a")
     for envelope in (first, second):
         named = [failure["error_type"] for failure in events(envelope, "agent_failed")]
@@ -280,6 +285,20 @@ def test_the_digest_of_the_code_is_the_same_for_other_cases_and_settings(store):
     assert first.outcome.identity.configuration_digest != second.outcome.identity.configuration_digest
 
 
+def test_an_agent_whose_file_changed_is_scored_by_nobody(store, tmp_path):
+    """Not by the oracle either, which reads the other trials that ended as INFRA_ERROR."""
+    file = tmp_path / "changing_agent.py"
+    file.write_text("import httpx\ndef agent(task):\n    return None\n")
+    agent = load_agent(f"{file}:agent")
+    [unchanged] = trials(store, agent)
+    assert ran(unchanged)["versions"]["httpx"] == agent.packages["httpx"] and unchanged.outcome.claims.status == "SCORED"
+    file.write_text("def agent(task):\n    return {}\n")
+    changed = trials(store, agent)[-1]
+    assert (changed.outcome.execution, changed.outcome.task) == ("INFRA_ERROR", None) and FILES_CHANGED in changed.source.notes
+    assert not any("another agent" in note for note in changed.source.notes)
+    assert changed.outcome.claims.status != "SCORED" and ran(changed)["scored_by"] == {"referee": None, "oracle": None}
+
+
 # -- what an agent says it spent ------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("named, counts, sealed", [(5.0, 5.0, 1), (0.004, 0.01, 3), (None, 0.01, 3)], ids=["more than its limit", "less", "nothing"])
@@ -341,6 +360,22 @@ def test_what_comes_before_and_after_the_agent_is_not_its_time(store, skip):
     seconds = timed(envelope)
     assert 40 <= seconds["seconds_before_the_agent"] < 60 and 40 <= seconds["seconds_after_the_agent"] < 60
     assert 40 <= envelope.outcome.cost.wall_seconds < 60 and seconds["seconds_of_the_agent"] == round(envelope.outcome.cost.wall_seconds, 3)
+
+
+def test_the_work_around_the_agent_can_have_limits_of_its_own(store, skip):
+    """Then a short limit for the agent leaves them alone, and a long one does not stretch them."""
+    async def acts(act, session, before, after):
+        session.agent_prepares(60)
+        skip(before)
+        await asyncio.sleep(0.01)
+        session.agent_starts()
+        session.submit(await act(session))
+        session.agent_ends(30)
+        skip(after)
+        await asyncio.sleep(0.01)
+    for before, after, limit, reason in ((50, 20, 10, None), (70, 0, 600, "ADAPTER_ERROR:TimeoutError"), (0, 40, 600, "ADAPTER_ERROR:TimeoutError")):
+        envelope = trials(store, Scripted(functools.partial(acts, before=before, after=after)), wall_seconds=limit)[-1]
+        assert envelope.attempt.terminal_reason == reason and envelope.outcome.task == (None if reason else "COMPLETED")
 
 
 def test_an_adapter_that_says_nothing_is_timed_from_the_beginning(store):

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from faultlab.agents import AgentLoadError, load_agent
+from faultlab.agents import AgentLoadError, load_agent, process
 from faultlab.core import Caps
 from faultlab.evidence import EnvSpec, TrialAttempt, plan_hash, validate_structure
 from faultlab.lab import TrialStore, TrialWorker
@@ -149,18 +149,29 @@ def test_calls_after_one_the_agent_gave_up_on_are_answered(trial):
 
 # -- loading ----------------------------------------------------------------------------------------------------------------------
 
-def test_a_limit_that_comes_while_the_file_still_loads_is_no_result_of_the_agent(trial, tmp_path):
-    slow = """
+def test_a_limit_that_comes_while_the_file_still_loads_is_no_result_of_the_agent(trial, tmp_path, monkeypatch):
+    (tmp_path / "my_agent.py").write_text("""
 import time
 from pathlib import Path
 LOADED = Path(__file__).with_name("loaded")
 if LOADED.exists(): time.sleep(20)
 LOADED.touch()
 def agent(task): return {}
-"""
-    envelope = trial(slow, wall=1)
+""")
+    adapter = load_agent(f"{tmp_path / 'my_agent.py'}:agent")
+    monkeypatch.setattr(process, "LOAD_SECONDS", 1)
+    envelope = trial(adapter)
     assert envelope.outcome.execution == "INFRA_ERROR" and envelope.attempt.terminal_reason == "ADAPTER_ERROR:AgentNotReady"
     assert envelope.outcome.task is None and envelope.source_facts["calls"] == [] == events(envelope, "agent_failed")
+
+
+@pytest.mark.parametrize("name", ["loads", "lingers"])
+def test_loading_and_ending_do_not_count_against_a_short_limit(trial, name):
+    source = (EXAMPLES / FILES[ORDERS]).read_text(encoding="utf-8").replace("def agent(task)", "def good(task)")
+    ending = "threading.Thread(target=time.sleep, args=(30,)).start(); " if name == "lingers" else ""
+    envelope = trial(source + "\nimport threading, time\n" + ("time.sleep(2.5)\n" if name == "loads" else "")
+                     + f"def agent(task):\n    done = good(task); {ending}return done\n", wall=2 if name == "loads" else 1)
+    assert (envelope.outcome.task, envelope.attempt.terminal_reason) == ("COMPLETED", None)
 
 
 def test_a_file_that_never_finishes_loading_is_refused_with_one_sentence(tmp_path, monkeypatch):
@@ -353,7 +364,7 @@ def test_every_ending_is_the_agents_own(trial, capfd, how):
     envelope = trial(LINE + code)
     [failure] = events(envelope, "agent_failed")
     assert failure["error_type"] == kind and any(text in failure["message"] for text in ([words] if isinstance(words, str) else words))
-    assert envelope.attempt.terminal_reason in ("ADAPTER_ERROR:AgentError", f"AGENT_ERROR:{kind}: {failure['message']}")
+    assert envelope.attempt.terminal_reason == f"AGENT_ERROR:{kind}: {failure['message']}"
     assert envelope.source_facts["usage"]["dollars_measured"] == 0.01                    # what arrived before the end counts
     assert capfd.readouterr().out == "before the end"
 

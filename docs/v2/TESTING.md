@@ -15,6 +15,11 @@ def test_my_agent(faultlab_lab):
   batch_dollars=None)` takes your agent as `agent="my_agent.py:agent"` (relative to the folder you start pytest in) or as the function
   itself, or a registered adapter as an id or an object. `model` and `settings` describe your agent in the record. It runs the batch
   exactly as `faultlab run` does, and the task's own checks score it; `referee="none"` leaves the trials unscored.
+- The two ways to name your agent differ:
+  - **By its path** it runs in a new process for each trial, as with `faultlab run`. Nothing is kept between trials. The mocks
+    and counters of your test do not reach it; environment variables do. pytest's `capfd` sees what it prints, `capsys` does not.
+  - **As a function** it runs inside your test's program. Mocks and closures work, `capsys` works, and clients and counters live on
+    from trial to trial. A thread that it started can go on after the time limit, and `os._exit` ends pytest.
 - Default caps of one trial: 8 model calls and 18 requests; your own agent gets 180 seconds and no money limit, a registered adapter
   20 ticks, 90 seconds and $0. `batch_dollars` caps the whole batch and defaults to the trial's bound for every planned trial.
 - `assert_clean()` fails with one sentence per problem, by the same judgement as `faultlab run` ([the verdicts](LAB.md#the-verdict-of-a-trial)),

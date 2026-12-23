@@ -4,6 +4,7 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import re
+import runpy
 import shutil
 import sqlite3
 
@@ -34,6 +35,8 @@ def runs(tmp_path_factory):
         key = (name, pack, tuple(scenarios or ()), k, str(options))
         if key not in made:
             lab = Lab(root / f"{len(made)}")
+            if name in ("crashes_or_nonsense", "unsteady"):          # they count their trials, and each trial of a path starts anew
+                agent = runpy.run_path(str(OTHERS))[name]
             who = {"adapter": name} if name.startswith("reference-") else {"agent": agent or f"{OTHERS}:{name}"}
             made[key] = Path(lab.run(pack, **who, scenarios=scenarios, k=k, **options).store_path)
         return made[key]

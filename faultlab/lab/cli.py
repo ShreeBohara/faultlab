@@ -206,7 +206,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--store", required=True, help="the file that keeps every trial (created if missing)")
     parser.add_argument("--pack", required=True, help="the task, see 'faultlab packs'")
     who = parser.add_mutually_exclusive_group(required=True)
-    who.add_argument("--agent", default=None, metavar="FILE:FUNCTION", help="your own agent, such as my_agent.py:agent")
+    who.add_argument("--agent", default=None, metavar="FILE:FUNCTION", help="your own agent, such as my_agent.py:agent; each trial runs it in a new process")
     who.add_argument("--adapter", default=None, metavar="ID", help="a built-in agent, see 'faultlab adapters'")
     parser.add_argument("--scenario", action="append", default=None, metavar="CASE", help="run only this case (repeatable); default: every case of the task")
     parser.add_argument("--k", type=int, default=1, help="how often each case runs (default 1)")
@@ -223,7 +223,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--model-calls", type=int, default=8, help="model calls allowed per trial (default 8)")
     parser.add_argument("--http-attempts", type=int, default=18, help="tool requests allowed per trial (default 18)")
     parser.add_argument("--wall-seconds", type=float, default=None,
-                        help=f"time limit of one trial (default {AGENT_WALL_SECONDS:g} with --agent, else {WALL_SECONDS:g}; the rules allow 90 in any case)")
+                        help=f"time limit of one trial (default {AGENT_WALL_SECONDS:g} with --agent, else {WALL_SECONDS:g}; the rules allow 90 in any case); "
+                             "loading the file of --agent does not count, and may take 120")
     parser.add_argument("--worlds", default=None, help="folder for the simulated world's own files (default: beside the store)")
     parser.add_argument("--bundle", default=None, help="also write the batch as a bundle (zip) at this path")
     parser.add_argument("--model", default=None, help="with --agent: the name of the model it uses, for the record only"
@@ -272,6 +273,9 @@ def _run(args, out) -> int:
     except (PackError, AdapterError, ValueError, ImportError) as error:
         print(one_line(str(error)), file=sys.stderr)   # it can hold what the agent's own file says
         return EXIT_REFUSED
+    except KeyboardInterrupt:                          # an agent's file can take long to load
+        print("Interrupted before the first trial: nothing ran", file=sys.stderr)
+        return EXIT_INTERRUPTED
     except sqlite3.Error as error:                     # the only database read before the store is the owner's spend ledger
         print(f"The spend ledger cannot be read ({error}), so no paid run starts", file=sys.stderr)
         return EXIT_REFUSED

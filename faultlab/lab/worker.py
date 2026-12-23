@@ -53,6 +53,7 @@ PROJECTION = "faultlab-v2-trial-worker/v1"
 NOT_TRIGGERED = {"target_not_reached", "target_not_committed", "pre_effect_failure", "avoided_by_alternative_path"}
 DEFAULT_WALL_SECONDS = 90.0
 OTHER_AGENTS_FILE = "OTHER_AGENTS_FILE: this may have run another agent's code, so nobody scored it"                  # a source note
+FILES_CHANGED = "FILES_CHANGED: a file of the agent changed during the run, so this trial did not have the same code as the others and nobody scored it"
 # The parts of the code that every trial runs, each with the modules in it. The first match counts; what is left is "lab".
 LAB_PARTS = {"worker": "faultlab.lab.worker", "session": "faultlab.lab.session", "transport": "faultlab.lab.transport",
              "kernel": "faultlab.env", "effectsafe": "effectsafe", "core": "faultlab.core", "evidence": "faultlab.evidence"}
@@ -232,14 +233,16 @@ def versions(adapter) -> dict:
 
     None beside a name says that the agent imports it and that its version is not known: its code is not in the record.
     """
-    imported = getattr(getattr(adapter, "_own", None), "outside", None)            # a user's own agent has read its files already
-    if imported is None:
+    own = getattr(adapter, "packages", None)            # a user's own agent says it itself: its code may run in another process
+    imported = ()
+    if own is None:
         imported = {name.partition(".")[0] for module in _modules_of(adapter) if (source := LOADED.source(module)) is not None
                     for name in source.imports}
     known = {"python", "system", "sqlite", *OWN_PACKAGES, *sys.stdlib_module_names, "__main__"}
     return {"python": f"{platform.python_implementation()} {platform.python_version()}", "system": sys.platform,
             "sqlite": sqlite3.sqlite_version, "faultlab": faultlab.__version__, "effectsafe": effectsafe.__version__,
-            **{name: _version(name) for name in (*PACKAGES, *sorted(set(imported) - known))}}
+            **{name: _version(name) for name in (*PACKAGES, *sorted(set(imported) - known))},
+            **{name: version for name, version in sorted((own or {}).items()) if name not in known}}
 
 
 def _name_of(scorer) -> str:
@@ -371,6 +374,8 @@ class TrialWorker:
             execution, reason = "INFRA_ERROR", "ADAPTER_ERROR:SystemExit"
         except Exception as error:                      # the adapter or its model failed: infrastructure, not the task
             execution, reason = "INFRA_ERROR", f"ADAPTER_ERROR:{type(error).__name__}"
+            if _another_agents_file(adapter) is not None:           # not an ``AgentError``, and as little a result
+                notes.append(FILES_CHANGED if reason == "ADAPTER_ERROR:FilesChanged" else OTHER_AGENTS_FILE)
         if stop_requested():                            # whatever the adapter made of it, this trial was interrupted
             execution, reason = "STOPPED", "TASK_CANCELLED"
         ended = clock()
@@ -512,7 +517,7 @@ class TrialWorker:
         draft = seal(plan=plan, attempt=attempt, events=events, report=report, outcome=outcome, source=source, source_facts=facts)
         outcome_value, source_notes = outcome.model_dump(mode="json"), list(source.notes)
         oracle, asked = self.oracles.get(plan.pack_id), {}
-        if oracle is not None and OTHER_AGENTS_FILE not in notes:
+        if oracle is not None and not {OTHER_AGENTS_FILE, FILES_CHANGED} & set(notes):
             asked["oracle"] = oracle, False
             try:
                 outcome_value["claims"] = oracle(draft).to_claim_score()
@@ -569,8 +574,8 @@ def _another_agents_file(adapter) -> AgentError | None:
     Read from the agent's list of files, not from the error: a class that a user calls ``WrongHelperFile`` is an ordinary crash,
     and an agent that crashed because it got the wrong file did not make a mistake.
     """
-    clash = getattr(getattr(adapter, "_own", None), "_found", None)
-    return None if clash is None else AgentError("WrongHelperFile", clash.short)
+    message = getattr(adapter, "wrong_file", None)
+    return None if message is None else AgentError("WrongHelperFile", message)
 
 
 def _agent_reason(error: AgentError) -> str:
@@ -600,7 +605,7 @@ def _json(value):
     return value.model_dump(mode="json") if hasattr(value, "model_dump") else value
 
 
-__all__ = ["Adapter", "FACTS_FORMAT", "OTHER_AGENTS_FILE", "PROJECTION", "Referee", "ScoringContext", "TrialWorker", "Verdict", "code_that_ran",
+__all__ = ["Adapter", "FACTS_FORMAT", "FILES_CHANGED", "OTHER_AGENTS_FILE", "PROJECTION", "Referee", "ScoringContext", "TrialWorker", "Verdict", "code_that_ran",
            "kernel_digest", "mapping_digest", "versions"]
 
 

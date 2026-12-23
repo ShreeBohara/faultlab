@@ -29,6 +29,8 @@ _NO_REPORT_RULES = {"C5", "C6", "C7", "H5"}             # broken by every agent 
 NEVER_ASKED = "the agent never made that request"
 TURNED_DOWN = "the agent made that request, but it was turned down, so the fault had nothing to act on"
 NO_CHANGE = "the agent made that request, but it changed nothing at that moment, so the fault had nothing to act on"
+# Of an agent named by its path: its process did not get ready, or it had other code than an earlier trial. Nothing is judged then.
+_NOT_READY, _FILES_CHANGED = "ADAPTER_ERROR:AgentNotReady", "ADAPTER_ERROR:FilesChanged"
 _STOPPED_EARLIER = ("earlier_tasks_asked_to_stop", "earlier_tasks_stopped")          # the second name is in older stores
 
 
@@ -104,6 +106,8 @@ def _unfinished(envelope: dict) -> Problem:
 
 
 def _failures(envelope: dict) -> list[dict]:
+    if envelope["attempt"]["terminal_reason"] == _FILES_CHANGED:       # the event holds the lab's words, and no error of the agent
+        return []
     return [event["payload"] for event in envelope["events"] if event["kind"] == "agent_failed" and isinstance(event["payload"], dict)]
 
 
@@ -111,8 +115,11 @@ def wrong_file(envelope: dict) -> dict | None:
     """The failure that says this program may have run another agent's helper file, or None.
 
     The lab says so in a note. Older stores have no note; there it is an unfinished trial and an error without a place. The name of
-    the error alone proves nothing: a user may have a class of that name, and that is an ordinary crash.
+    the error alone proves nothing: a user may have a class of that name, and that is an ordinary crash. A file that changed during the
+    run is the agent's own: ``why_not_scored`` tells of it.
     """
+    if envelope["attempt"]["terminal_reason"] == _FILES_CHANGED:
+        return None
     ours = [failure for failure in _failures(envelope) if failure.get("error_type") == "WrongHelperFile" and not failure.get("where")]
     if any(note.startswith("OTHER_AGENTS_FILE") for note in envelope["source"]["notes"]):
         return (ours or _failures(envelope) or [{}])[-1]
@@ -168,14 +175,20 @@ def crash_text(crash: dict) -> str:
 
 
 def why_not_scored(envelope: dict) -> str:
-    notes = envelope["source"]["notes"]
+    notes, reason = envelope["source"]["notes"], envelope["attempt"]["terminal_reason"]
+    if reason == _NOT_READY:
+        return ("the agent's process never got ready, so the agent did not get its task. Either its file took more than two minutes to load (then "
+                "load less at the top of the file), or Python could not be started")
+    if reason == _FILES_CHANGED:
+        said = event_of(envelope, "agent_failed") or {}
+        return f"a file of the agent changed during the run, so this trial did not have the same code as the others: {quote(said.get('message', '').rstrip('.'), 400)}"
     if "TASK_OUTCOME_UNSCORED" in notes:
         return "no referee was asked to score this trial"
     if failed := next((note for note in notes if note.startswith("REFEREE_FAILED:")), None):
         return f"FaultLab's referee could not score it: {quote(failed.removeprefix('REFEREE_FAILED:'), 300)}"
     if "REFEREE_FOUND_EXECUTION_INVALID" in notes:
         return "the referee found the record itself unusable"
-    return f"the trial did not run to its end: {quote(envelope['attempt']['terminal_reason'] or 'no reason recorded')}"
+    return f"the trial did not run to its end: {quote(reason or 'no reason recorded')}"
 
 
 def faults_not_fired(exposure: dict) -> list[str]:
