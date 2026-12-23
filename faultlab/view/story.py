@@ -42,6 +42,7 @@ class Broken:
     rule: str                                          # C1..C8, H1..H8
     name: str
     text: str
+    follows: bool = False                              # broken only because the agent crashed before its report
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,8 @@ class CaseStory:
         texts: dict[str, Counter] = {}
         for trial in self.trials:
             for item in trial.broken if trial.wrong else ():
+                if item.follows:                       # the crash is the mistake, not what it left undone
+                    continue
                 texts.setdefault(item.rule, Counter())[item] += 1
         return [(texts[rule].most_common(1)[0][0], sum(texts[rule].values())) for rule in sorted(texts)]
 
@@ -163,12 +166,13 @@ def tell_trial(envelope: dict, *, allow_unresolved: bool | Collection[str] = Fal
     measured = usage.get("model_use") != "not_reported"
     report = envelope["report"]["original"]
     report = report if isinstance(report, dict) else {}
-    notes = _notes(envelope)
+    notes = _notes(envelope, verdict)
     if verdict in judge.MISTAKES and judge.faults_not_fired(outcome["exposure"]):
         notes.append("The planned fault never happened in this trial, because the agent did not make the request it waits for.")
     if verdict == judge.TOO_SLOW:                      # the reason says it already
         notes = [note for note in notes if "its time limit of" not in note]
-    broken = [Broken(f["property_id"], names.check(pack_id, f["property_id"])[0], judge.broken_rule(envelope, f))
+    broken = [Broken(f["property_id"], names.check(pack_id, f["property_id"])[0], judge.broken_rule(envelope, f),
+                     follows=judge.follows_from_crash(envelope, f))
               for f in outcome["findings"] if f["result"] == "VIOLATION"]
     return TrialStory(
         attempt_id=envelope["attempt"]["attempt_id"], scenario_id=envelope["plan"]["scenario_id"], verdict=verdict,
@@ -181,9 +185,10 @@ def tell_trial(envelope: dict, *, allow_unresolved: bool | Collection[str] = Fal
 def _reason(envelope: dict, verdict: str) -> str:
     if verdict == judge.NOT_JUDGED:
         found = judge.problems_of(envelope)
-        return next(p.text for p in found if p.kind == judge.NOT_JUDGED).removeprefix("not judged: ").capitalize() + "."
+        text = next(p.text for p in found if p.kind == judge.NOT_JUDGED).removeprefix("not judged: ")
+        return text[0].upper() + text[1:] + "."
     if verdict == judge.CRASHED:
-        text = judge.crash_text(judge.event_of(envelope, "agent_failed"))
+        text = judge.crash_text(judge.crash_of(envelope))
         return text[0].upper() + text[1:] + "."
     if verdict == judge.INTERRUPTED:
         return "The run was stopped during this trial, so it has no verdict."
@@ -423,7 +428,7 @@ def _proof(envelope: dict, report: dict) -> str:
                      for item in cited[:20]) or "none"
 
 
-def _notes(envelope: dict) -> list[str]:
+def _notes(envelope: dict, verdict: str) -> list[str]:
     """What a reader has to know beside the verdict, one sentence each."""
     said, reason, caps = [], envelope["attempt"]["terminal_reason"] or "", envelope["plan"]["caps"]
     if reason == "WALL_CAP_REACHED":
@@ -436,7 +441,7 @@ def _notes(envelope: dict) -> list[str]:
         said.append("FaultLab ended this trial because the agent repeated a request that is not safe to repeat.")
     elif reason.startswith("PROTOCOL_ERROR:"):
         said.append(f"FaultLab ended this trial because the agent broke the rules of the exchange: {quote(reason.removeprefix('PROTOCOL_ERROR:'), 200)}.")
-    if (problem := judge.no_valid_report(envelope)) and not judge.event_of(envelope, "agent_failed"):
+    if (problem := judge.no_valid_report(envelope)) and judge.failure_of(envelope) is None:
         said.append(problem)
     for event in envelope["events"]:
         payload = event["payload"] if isinstance(event["payload"], dict) else {}
@@ -452,9 +457,8 @@ def _notes(envelope: dict) -> list[str]:
         elif event["kind"] == "earlier_work_running":
             tasks = ", ".join(quote(name, 60) for name in payload.get("tasks") or [])
             said.append(f"Work from an earlier trial was still running ({payload.get('number')}: {tasks}). What it uses is not counted here.")
-    crash = judge.event_of(envelope, "agent_failed")
-    if crash and envelope["outcome"]["execution"] == "COMPLETED":
-        text = judge.crash_text(crash)
+    if verdict != judge.CRASHED and (failure := judge.failure_of(envelope)):          # otherwise it is the reason already
+        text = judge.crash_text(failure)
         said.append(text[0].upper() + text[1:] + ".")
     if (usage := envelope["source_facts"].get("usage")) and usage.get("model_use") == "reported" and envelope["outcome"]["cost"]["dollars_measured"] is None:
         said.append("The agent reported its model calls, but not their cost.")

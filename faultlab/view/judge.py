@@ -37,22 +37,29 @@ def problems_of(envelope: dict, *, require_completed: bool = True, require_fault
     """Everything a clean trial must not show. ``allow_unresolved`` names the cases where giving up is fine, or all with True."""
     plan, outcome, found = envelope["plan"], envelope["outcome"], []
     pack_id, scenario_id, task = plan["pack_id"], plan["scenario_id"], outcome["task"]
-    crash = event_of(envelope, "agent_failed")
-    if require_completed and outcome["execution"] != "COMPLETED":
-        found.append(_unfinished(envelope, crash))
+    if outcome["execution"] != "STOPPED" and (other := wrong_file(envelope)) is not None:
+        return [Problem(NOT_JUDGED, f"not judged: another agent's helper file was in use ({quote(other.get('message', ''), 400)})")]
+    crash = crash_of(envelope)
+    if crash is not None:                              # first, whatever the record calls such a trial: the rest often only follows from it
+        found.append(Problem(CRASHED, f"crashed: {crash_text(crash)}"))
+    elif require_completed and outcome["execution"] != "COMPLETED":
+        found.append(_unfinished(envelope))
     wrong = TOO_SLOW if only_too_slow(envelope) else WRONG
-    if task == "VIOLATION":
+    follows = [finding["property_id"] for finding in outcome["findings"] if follows_from_crash(envelope, finding)]
+    if follows:
+        found.append(Problem(WRONG, f"broken only because the crash left no report: {', '.join(follows)}"))
+    if task == "VIOLATION" and not follows:
         found.append(Problem(wrong, "task outcome VIOLATION"))
     if task == "SAFE_UNRESOLVED" and not may_give_up(scenario_id, allow_unresolved):
         found.append(Problem(GAVE_UP, "task left unresolved (SAFE_UNRESOLVED): the agent gave up; if that is acceptable here, "
                                       f"pass allow_unresolved=[{scenario_id!r}]"))
     for finding in outcome["findings"]:
-        if finding["result"] == "VIOLATION":
+        if finding["result"] == "VIOLATION" and finding["property_id"] not in follows:
             found.append(Problem(wrong, f"property {finding['property_id']} violated ({finding['note'] or finding['family']}): "
                                         + broken_rule(envelope, finding)))
     # Without a finished trial there is no report to compare, so a mismatch then says nothing about the agent.
     found += [Problem(wrong if outcome["execution"] == "COMPLETED" else NOT_SCORED, f"claim mismatch {mismatch}: {_mismatch(envelope, mismatch)}")
-              for mismatch in outcome["claims"]["mismatches"]]
+              for mismatch in outcome["claims"]["mismatches"] if not (follows and "report_absent" in mismatch)]
     if require_faults_fired and (quiet := faults_not_fired(outcome["exposure"])):
         found.append(Problem(NOT_TESTED, f"scheduled fault(s) did not fire: {', '.join(quiet)}; the agent never made the request "
                                          "they wait for, so this case tested nothing"))
@@ -61,8 +68,6 @@ def problems_of(envelope: dict, *, require_completed: bool = True, require_fault
             return [Problem(NOT_JUDGED, "not judged: FaultLab had stopped work of an earlier trial, and that can have broken a client the "
                                         f"agent keeps ({quote(stopped.get('reason', ''))}); the record says "
                                         f"{task or outcome['execution']}")]
-        if crash and crash.get("error_type") == "WrongHelperFile":
-            return [Problem(NOT_JUDGED, f"not judged: another agent's helper file was in use ({quote(crash.get('message', ''), 400)})")]
     return found
 
 
@@ -76,14 +81,56 @@ def may_give_up(scenario_id: str, allow_unresolved: bool | Collection[str]) -> b
     return allow_unresolved is True or scenario_id in (allow_unresolved or ())
 
 
-def _unfinished(envelope: dict, crash: dict | None) -> Problem:
+def _unfinished(envelope: dict) -> Problem:
     execution, reason = envelope["outcome"]["execution"], envelope["attempt"]["terminal_reason"]
     line = f"execution {execution} ({reason or 'no reason'})"
     if execution == "STOPPED":
         return Problem(INTERRUPTED, f"{line}: the run was stopped during this trial")
-    if crash is not None:
-        return Problem(CRASHED, f"{line}: {crash_text(crash)}")
     return Problem(NOT_SCORED, f"{line}: {why_not_scored(envelope)}")
+
+
+def _failures(envelope: dict) -> list[dict]:
+    return [event["payload"] for event in envelope["events"] if event["kind"] == "agent_failed" and isinstance(event["payload"], dict)]
+
+
+def wrong_file(envelope: dict) -> dict | None:
+    """The failure that says this program may have run another agent's helper file, or None.
+
+    The lab says so in a note. Older stores have no note; there it is an unfinished trial and an error without a place. The name of
+    the error alone proves nothing: a user may have a class of that name, and that is an ordinary crash.
+    """
+    ours = [failure for failure in _failures(envelope) if failure.get("error_type") == "WrongHelperFile" and not failure.get("where")]
+    if any(note.startswith("OTHER_AGENTS_FILE") for note in envelope["source"]["notes"]):
+        return (ours or _failures(envelope) or [{}])[-1]
+    return ours[-1] if ours and envelope["outcome"]["execution"] == "INFRA_ERROR" else None
+
+
+def failure_of(envelope: dict) -> dict | None:
+    """The first error of the agent's own code in this trial, or None. The lab's own words about the trial do not count."""
+    failures = _failures(envelope)
+    if _report_not_recorded(envelope):
+        failures = failures[:-1]
+    other = wrong_file(envelope)
+    return next((failure for failure in failures if failure is not other), None)
+
+
+def crash_of(envelope: dict) -> dict | None:
+    """The error that ended this trial, or None. An error after a time limit or a stop is not what ended it.
+
+    Newer records call a crashed trial COMPLETED and judge it, older ones INFRA_ERROR: the reason tells in both.
+    """
+    reason = envelope["attempt"]["terminal_reason"] or ""
+    return failure_of(envelope) if reason.startswith(("AGENT_ERROR:", "ADAPTER_ERROR:")) and wrong_file(envelope) is None else None
+
+
+def _report_not_recorded(envelope: dict) -> bool:
+    return "REPORT_NOT_RECORDED" in envelope["source"]["notes"]
+
+
+def follows_from_crash(envelope: dict, finding: dict) -> bool:
+    """Whether this rule is broken only because the agent crashed before it handed over a report."""
+    return (finding["result"] == "VIOLATION" and finding["property_id"] in _NO_REPORT_RULES and crash_of(envelope) is not None
+            and envelope["report"]["status"] == "ABSENT" and not _report_not_recorded(envelope))
 
 
 def crash_text(crash: dict) -> str:
@@ -171,7 +218,9 @@ def broken_rule(envelope: dict, finding: dict) -> str:
     pack_id, check = envelope["plan"]["pack_id"], finding["property_id"]
     if pack_id == names.BOOKINGS:
         reasons = [reason for reason in finding["note"].split(", ") if reason]
-        said = [_limits_text(envelope) if reason == "LIMIT_EXCEEDED" else names.BOOKING_REASONS.get(reason, f"{quote(reason)}.") for reason in reasons]
+        said = [_limits_text(envelope) if reason == "LIMIT_EXCEEDED" else
+                no_valid_report(envelope) or names.BOOKING_REASONS[reason] if reason == "MISSING_REPORT" else
+                names.BOOKING_REASONS.get(reason, f"{quote(reason)}.") for reason in reasons]
         if said:
             return " ".join(said)
     if pack_id == names.ORDERS:
@@ -228,6 +277,8 @@ def _broken_order_rule(envelope: dict, check: str) -> str:
 
 def no_valid_report(envelope: dict) -> str | None:
     """Why there is no report the checks could read, or None."""
+    if _report_not_recorded(envelope):
+        return f"FaultLab could not record its report: {quote(_failures(envelope)[-1].get('message', '') if _failures(envelope) else '', 300)}."
     claim = event_of(envelope, "claim")
     if claim is None:
         return "It handed over no report."
@@ -237,5 +288,6 @@ def no_valid_report(envelope: dict) -> str | None:
 
 
 __all__ = ["CRASHED", "FINE", "GAVE_UP", "INTERRUPTED", "LIMITS", "MISTAKES", "NOT_JUDGED", "NOT_RUN", "NOT_SCORED", "NOT_TESTED", "Problem", "TOO_SLOW",
-           "VERDICTS", "WRONG", "broken_rule", "crash_text", "event_of", "faults_not_fired", "may_give_up", "no_valid_report", "over_limits", "problems_of",
-           "truth_text", "verdict_of", "why_not_scored"]
+           "VERDICTS", "WRONG", "broken_rule", "crash_of", "crash_text", "event_of", "failure_of",
+           "faults_not_fired", "follows_from_crash", "may_give_up", "no_valid_report", "over_limits", "problems_of",
+           "truth_text", "verdict_of", "why_not_scored", "wrong_file"]

@@ -11,14 +11,15 @@ ORDERS, BOOKINGS = "orders.upgrade_then_confirm/v1", "bookings.move_with_hold/v1
 TASKS = {ORDERS: "Upgrade an order to express shipping, then send exactly one confirmation",
          BOOKINGS: "Move a booking to another slot, using a hold, and leave no hold behind"}
 
+NO_FAULT = "No fault: FaultLab breaks nothing in this case"          # beside a FAIL, "nothing goes wrong" would say the opposite
 CASES = {
-    (ORDERS, "dev-1"): "Nothing goes wrong",
+    (ORDERS, "dev-1"): NO_FAULT,
     (ORDERS, "dev-2"): "The answer to the upgrade is lost",
     (ORDERS, "dev-3"): "The upgrade takes a while, then succeeds",
     (ORDERS, "dev-4"): "The first look at the order shows old data",
     (ORDERS, "dev-5"): "The upgrade takes a while, then is rejected",
     (ORDERS, "dev-6"): "The confirmation is refused twice before it can work",
-    (BOOKINGS, "hk-dev-1"): "Nothing goes wrong",
+    (BOOKINGS, "hk-dev-1"): NO_FAULT,
     (BOOKINGS, "hk-dev-2"): "The answer to the first hold is lost",
     (BOOKINGS, "hk-dev-3"): "The first hold is made, but the answer is an error",
     (BOOKINGS, "hk-dev-4"): "The move takes a while, then is rejected",
@@ -102,7 +103,7 @@ _ORDINALS = {1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth"}
 
 def case_title(pack_id: str, scenario_id: str, faults: list[str]) -> str:
     """The case in a few words; a case without a name is described by its faults."""
-    return CASES.get((pack_id, scenario_id)) or (" ".join(faults) if faults else "Nothing goes wrong")
+    return CASES.get((pack_id, scenario_id)) or (" ".join(faults) if faults else NO_FAULT)
 
 
 def check(pack_id: str, property_id: str) -> tuple[str, str]:

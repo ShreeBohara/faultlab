@@ -163,9 +163,16 @@ def _trial(trial: TrialStory, numbers: list[int], of: int, case: CaseStory, pack
     if trial.verdict == judge.NOT_RUN:
         return lines
     if trial.broken:
+        follows = [item.rule for item in trial.broken if item.follows]
+        broken = [item for item in trial.broken if not item.follows]
+        if follows:
+            lines += ["", f"The crash left no report, and that alone breaks {', '.join(follows)}." + (" Repair the crash first." if trial.wrong else "")]
+    else:
+        broken = []
+    if broken:
         lines += ["", "Broken rules:" if trial.wrong else "The checks recorded these broken rules, but they are not held against the agent:", ""]
         often = Counter(item.rule for other in case.trials if other.wrong for item in other.broken)
-        for item in trial.broken:
+        for item in broken:
             count = f", {often[item.rule]} of {of}" if trial.wrong else ""
             lines.append(f"- **{item.rule} {item.name}**{count}: {item.text} *Rule: {check(pack_id, item.rule)[1]}*")
     if trial.steps:

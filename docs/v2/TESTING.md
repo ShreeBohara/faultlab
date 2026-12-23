@@ -19,6 +19,7 @@ def test_my_agent(faultlab_lab):
   20 ticks, 90 seconds and $0. `batch_dollars` caps the whole batch and defaults to the trial's bound for every planned trial.
 - `assert_clean()` fails with one sentence per problem, by the same judgement as `faultlab run` ([the verdicts](LAB.md#the-verdict-of-a-trial)),
   and says where the readable report and the store are. `RunResult.problems()` gives the same lines, `report()` writes the report.
+  A crash of the agent's own code comes first, with its type, file, line and message, and no keyword excuses it.
   `assert_outcomes({scenario: task})` checks task outcomes per scenario; `by_scenario()` groups the envelopes.
 - An agent that never makes the request a planned fault waits for fails too, because the case tested nothing. Accept that with
   `assert_clean(require_faults_fired=False)`.

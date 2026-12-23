@@ -46,8 +46,17 @@ trials that did not run: those without an envelope, and those the worker refused
    execution identity (pack digest, kernel tree digest, adapter digest, configuration digest).
 
 How a run ended is recorded on the attempt: a cap reached, the wall cap, a protocol error (an
-undeclared tool), an unsafe resend the journal refused, a request to stop (`STOPPED`, reason
-`TASK_CANCELLED`), an adapter exception (`INFRA_ERROR`). Each leaves a sealed envelope.
+undeclared tool), an unsafe resend the journal refused, a request to stop, or a failure. Each leaves a sealed envelope.
+
+| What happened | `execution` | `terminal_reason` | Also in the record |
+|---|---|---|---|
+| a user's own agent crashed | `COMPLETED`, and judged (`PENDING_EVIDENCE` without a referee) | `AGENT_ERROR:<type> (<file>, line n): <message>` | event `agent_failed` with the type, message and place |
+| the lab may have run another agent's helper file | `INFRA_ERROR`, never scored | `ADAPTER_ERROR:AgentError` | note `OTHER_AGENTS_FILE`; event `agent_failed` without a place |
+| the record cannot hold the report | `COMPLETED`, and judged as having no report | `AGENT_ERROR:ReportNotRecorded: ...` | note `REPORT_NOT_RECORDED` |
+| a built-in adapter raised an error, cancelled itself or exited | `INFRA_ERROR` | `ADAPTER_ERROR:<type>` | |
+| a request to stop | `STOPPED` | `TASK_CANCELLED` | |
+
+Older stores hold a crash of a user's own agent as `INFRA_ERROR` with `ADAPTER_ERROR:AgentError`. The report reads both.
 
 A request to stop is Ctrl-C under `asyncio.run`, or `Task.cancel`. The worker seals the current trial and
 then raises `asyncio.CancelledError`, so every loop over `worker.run` ends: `run_batch`, the repair and
@@ -58,7 +67,8 @@ the exception, which settles the cases an adapter could blur:
 - a stop that arrives while a trial is being claimed seals that trial before the agent acts;
 - a stop that arrives after the agent has finished keeps the trial's real result, and still ends the batch;
 - a `CancelledError` from a task the adapter itself cancelled is the adapter's failure
-  (`INFRA_ERROR`, `ADAPTER_ERROR:CancelledError`), and the batch goes on;
+  (`INFRA_ERROR`, `ADAPTER_ERROR:CancelledError`), and the batch goes on. In a user's own agent it is a crash like any other
+  (`AGENT_ERROR:CancelledError`);
 - the wall cap is not a stop: the trial ends as `WALL_CAP_REACHED`, and the batch goes on.
 
 An adapter blocked in a call that never returns to the event loop stops when that call ends. A second Ctrl-C
@@ -175,7 +185,7 @@ the record.
 | broke a rule | a check failed, or the report is false | a problem |
 | too slow | time is all that went wrong | a problem |
 | gave up | the agent reported the task as unresolved | a problem, unless allowed |
-| crashed | the agent's own code raised an error | a problem |
+| crashed | the agent's own code raised an error; rules broken only because it left no report are named, but not counted as mistakes of their own | a problem |
 | not judged | it failed, but FaultLab had stopped work of an earlier trial, which can break a client the agent keeps; or another agent's helper file was in use | no result |
 | not tested | nothing went wrong, but the agent never made the request that the planned fault waits for | no result |
 | not scored, stopped, did not run | there is no verdict | no result |

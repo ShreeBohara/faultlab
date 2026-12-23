@@ -11,7 +11,7 @@ import pytest
 from faultlab import __main__ as cli
 from faultlab.core import content_hash
 from faultlab.packs import load_packs
-from faultlab.report import outcome_text, render, result_text
+from faultlab.report import outcome_text, render, result_text, summary
 from faultlab.view import judge, names
 from faultlab.view.reading import NotAStore, Records, quote, read_store, short_paths
 from faultlab.view.story import tell_batch, tell_trial
@@ -77,7 +77,7 @@ def test_every_reason_of_the_bookings_checks_has_a_sentence():
 
 def test_a_case_and_a_check_without_a_name_still_get_one():
     assert names.case_title(ORDERS, "drawn-7", ["The first `x` was lost."]) == "The first `x` was lost."
-    assert names.case_title("other/v1", "a", []) == "Nothing goes wrong" and names.check("other/v1", "Z1")[0] == "Rule Z1"
+    assert names.case_title("other/v1", "a", []) == names.NO_FAULT and names.check("other/v1", "Z1")[0] == "Rule Z1"
 
 
 # -- the story --------------------------------------------------------------------------------------------------------
@@ -190,7 +190,7 @@ def test_a_failure_after_faultlab_stopped_earlier_work_is_not_held_against_the_a
         batch = tell_batch(records)
         case = batch.cases[1]
         assert case.wrong == 2 and [t.verdict for t in case.trials].count(judge.NOT_JUDGED) == 1
-        assert "It held the event loop" not in case.trials[0].reason and "it held the event loop" in case.trials[0].reason
+        assert case.trials[0].reason.startswith("FaultLab had stopped") and "it held the event loop" in case.trials[0].reason
         assert dict((item.rule, number) for item, number in case.broken())["C2"] == 2             # counted apart
         page = render(batch, "s")
         assert "they are not held against the agent" in page and "1 not judged" in page
@@ -198,11 +198,92 @@ def test_a_failure_after_faultlab_stopped_earlier_work_is_not_held_against_the_a
         assert tell_trial(fine).verdict == judge.FINE                                              # only a failing trial is doubted
 
 
-def test_a_wrong_helper_file_is_no_result_of_this_agent(runs):
-    envelope = changed(first(runs("crashes", scenarios=["dev-1", "dev-2"])), lambda e: [
-        event["payload"].update(error_type="WrongHelperFile", message="tools.py of another agent") for event in e["events"] if event["kind"] == "agent_failed"])
+def ended(reason, *failures, execution="COMPLETED", note=None):
+    """The end of a trial as the lab writes it: the state, the reason, a note, and one ``agent_failed`` event for each failure."""
+    def change(envelope):
+        envelope["outcome"]["execution"], envelope["attempt"]["terminal_reason"] = execution, reason
+        if execution != "COMPLETED":
+            envelope["outcome"].update(task=None, findings=[])
+            envelope["outcome"]["claims"]["mismatches"] = []
+        envelope["events"] = [event for event in envelope["events"] if event["kind"] != "agent_failed"]
+        envelope["events"] += [{**envelope["events"][0], "kind": "agent_failed", "payload": dict(zip(("error_type", "message", "where"), failure))}
+                               for failure in failures]
+        envelope["source"]["notes"] += [note] if note else []
+    return change
+
+
+KEY_ERROR = ("KeyError", "'price'", "my_agent.py, line 7")
+WRONG_FILE = ("WrongHelperFile", "tools.py of another agent", None)
+NOTE = "OTHER_AGENTS_FILE: this may have run another agent's code, so nobody scored it"
+
+
+@pytest.mark.parametrize("pack, case, follow, stays", [(ORDERS, "dev-1", ["C5", "C6", "C7"], []), (BOOKINGS, "hk-dev-1", ["H5"], [])])
+def test_a_crash_in_a_completed_trial_is_told_first_and_the_rules_it_breaks_are_not_the_agents_habit(runs, pack, case, follow, stays):
+    records = read_store(runs("silent", pack, [case], k=2))
+    crash = ended("AGENT_ERROR:KeyError (my_agent.py, line 7): 'price'", KEY_ERROR)
+    records.envelopes = {name: changed(envelope, crash) for name, envelope in records.envelopes.items()}
+    envelope = next(iter(records.envelopes.values()))
+    problems = judge.problems_of(envelope)
+    assert problems[0].text == "crashed: the agent's own code raised `KeyError` at `my_agent.py, line 7`: `'price'`"
+    assert [p.text for p in problems[1:]] == [f"broken only because the crash left no report: {', '.join(follow)}"]
+    batch = tell_batch(records)
+    assert batch.cases[0].verdict == judge.CRASHED and [item.rule for item, _ in batch.cases[0].broken()] == stays
+    line = next(line for line in summary(batch).splitlines() if case in line)
+    assert "2 of 2 crashed  -  No fault: FaultLab breaks nothing in this case" in line and "C5" not in line and "H5" not in line
+    page = render(batch, "s")
+    assert "**Repeated: The agent's own code failed**" in page and "Truthful report" not in page
+    assert f"The crash left no report, and that alone breaks {', '.join(follow)}. Repair the crash first." in page
+    assert page.count("raised `KeyError`") == 2                                       # what to fix first, and the case; no third time
+
+
+def test_a_crash_shows_what_it_left_behind_in_the_world(runs):
+    envelope = changed(first(runs("forgetful", BOOKINGS, ["hk-dev-2"])), ended("AGENT_ERROR:KeyError (my_agent.py, line 7): 'price'", KEY_ERROR))
+    trial = tell_trial(envelope)                                                       # it did hand over a report before it crashed
+    assert trial.verdict == judge.CRASHED and [item.rule for item in trial.broken] == ["H2", "H3", "H5"] and not any(i.follows for i in trial.broken)
+
+
+@pytest.mark.parametrize("execution, reason", [("PENDING_EVIDENCE", "AGENT_ERROR:KeyError (my_agent.py, line 7): 'price'"),
+                                               ("INFRA_ERROR", "ADAPTER_ERROR:AgentError")])
+def test_a_crash_is_told_without_a_referee_and_from_older_stores(runs, execution, reason):
+    envelope = changed(first(runs("silent", scenarios=["dev-1"])), ended(reason, KEY_ERROR, execution=execution))
+    assert tell_trial(envelope).verdict == judge.CRASHED
+    assert judge.verdict_of(judge.problems_of(envelope, require_completed=False)) == judge.CRASHED
+
+
+@pytest.mark.parametrize("failures, note", [([WRONG_FILE], NOTE), ([KEY_ERROR, WRONG_FILE], NOTE), ([WRONG_FILE], None)])     # the last: an older store
+def test_a_wrong_helper_file_is_no_result_of_this_agent(runs, failures, note):
+    envelope = changed(first(runs("silent", scenarios=["dev-1"])), ended("ADAPTER_ERROR:AgentError", *failures, execution="INFRA_ERROR", note=note))
     trial = tell_trial(envelope)
     assert trial.verdict == judge.NOT_JUDGED and "tools.py of another agent" in trial.reason
+    assert judge.verdict_of(judge.problems_of(envelope, require_completed=False)) == judge.NOT_JUDGED
+    assert any("raised `KeyError`" in note for note in trial.notes) == (KEY_ERROR in failures)
+
+
+@pytest.mark.parametrize("execution, reason", [("COMPLETED", "AGENT_ERROR:WrongHelperFile (my_agent.py, line 7): mine"),
+                                               ("INFRA_ERROR", "ADAPTER_ERROR:AgentError")])
+def test_a_users_own_error_with_that_name_is_an_ordinary_crash(runs, execution, reason):
+    failure = ("WrongHelperFile", "mine", "my_agent.py, line 7")
+    assert tell_trial(changed(first(runs("silent", scenarios=["dev-1"])), ended(reason, failure, execution=execution))).verdict == judge.CRASHED
+
+
+@pytest.mark.parametrize("pack, case, rules", [(ORDERS, "dev-1", ["C5", "C6", "C7"]), (BOOKINGS, "hk-dev-1", ["H5"])])
+def test_a_report_that_the_record_cannot_hold_is_no_crash(runs, pack, case, rules):
+    words = "The report is missing because the record cannot hold it: RecursionError"
+    trial = tell_trial(changed(first(runs("silent", pack, [case])), ended(f"AGENT_ERROR:ReportNotRecorded: {words}", ("ReportNotRecorded", words, None),
+                                                                          note="REPORT_NOT_RECORDED")))
+    assert trial.verdict == judge.WRONG and [item.rule for item in trial.broken] == rules and not any(item.follows for item in trial.broken)
+    assert all(words in item.text for item in trial.broken) and any(words in note for note in trial.notes)
+
+
+def test_an_error_after_the_time_limit_is_a_note_and_not_the_reason(runs):
+    trial = tell_trial(changed(first(runs("silent", scenarios=["dev-1"])), ended("WALL_CAP_REACHED", KEY_ERROR)))
+    assert trial.verdict == judge.TOO_SLOW and any("raised `KeyError`" in note for note in trial.notes)
+
+
+@pytest.mark.parametrize("error", ["CancelledError", "SystemExit"])
+def test_a_built_in_adapter_that_ends_itself_gives_no_result(runs, error):
+    trial = tell_trial(changed(first(runs("silent", scenarios=["dev-1"])), ended(f"ADAPTER_ERROR:{error}", execution="INFRA_ERROR")))
+    assert trial.verdict == judge.NOT_SCORED and f"`ADAPTER_ERROR:{error}`" in trial.reason
 
 
 def test_a_new_thread_and_work_left_behind_are_noted(runs):
