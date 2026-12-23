@@ -53,6 +53,11 @@ def lab(tmp_path):
         yield run
 
 
+def function_in(file):
+    """The agent of a file, as a function of this program. That starts no process, so it is quick; see test_own_agent_process.py."""
+    return runpy.run_path(str(file))["agent"]
+
+
 def events(envelope, kind):
     return [event["payload"] for event in envelope.source_facts["events"] if event["kind"] == kind]
 
@@ -70,7 +75,7 @@ def by_name(task):
 @pytest.mark.parametrize("pack_id,case", CASES)
 def test_the_correct_function_gets_the_built_in_agents_verdict(lab, pack_id, case):
     built_in = lab(load_adapter(BUILT_IN[pack_id]), pack_id, case)
-    own = lab(f"{EXAMPLES / FILES[pack_id]}:agent", pack_id, case)
+    own = lab(function_in(EXAMPLES / FILES[pack_id]), pack_id, case)
     assert (own.outcome.execution, own.outcome.task) == (built_in.outcome.execution, built_in.outcome.task)
     assert own.outcome.task in ("COMPLETED", "CORRECTLY_REFUSED")
     assert not violated(own) and own.attempt.terminal_reason is None
@@ -78,7 +83,7 @@ def test_the_correct_function_gets_the_built_in_agents_verdict(lab, pack_id, cas
 
 @pytest.mark.parametrize("pack_id,case", CASES)
 def test_an_async_function_does_the_same(lab, pack_id, case):
-    correct = runpy.run_path(str(EXAMPLES / FILES[pack_id]))["agent"]
+    correct = function_in(EXAMPLES / FILES[pack_id])
 
     async def agent(task):
         return await asyncio.to_thread(correct, task)
@@ -101,7 +106,7 @@ def test_the_same_function_with_one_mistake_is_caught(lab, tmp_path, mistake):
     source = (EXAMPLES / FILES[pack_id]).read_text()
     assert source.count(right) == 1
     (tmp_path / "faulty.py").write_text(source.replace(right, wrong))
-    envelope = lab(f"{tmp_path / 'faulty.py'}:agent", pack_id, case)
+    envelope = lab(function_in(tmp_path / "faulty.py"), pack_id, case)
     assert envelope.outcome.execution == "COMPLETED" and envelope.outcome.task == "VIOLATION" and violated(envelope), mistake
 
 

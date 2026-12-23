@@ -320,6 +320,13 @@ def test_a_path_and_a_function_leave_the_same_record(trial, name):
     assert path == function
 
 
+@pytest.mark.slow(part=2)
+@pytest.mark.parametrize("pack_id,case", [(ORDERS, f"dev-{n}") for n in range(1, 7)] + [(BOOKINGS, f"hk-dev-{n}") for n in range(1, 9)])
+def test_a_correct_agent_leaves_the_same_record_on_every_case(trial, pack_id, case):
+    path, function = (trial(EXAMPLE[pack_id], pack_id=pack_id, case=case, way=way) for way in ("path", "function"))
+    assert facts(path) == facts(function) and path.outcome.task in ("COMPLETED", "CORRECTLY_REFUSED")
+
+
 # -- every way an agent can end ------------------------------------------------------------------------------------------------------
 
 LINE = "import gc, os, signal, sys\nLINE = next(item for item in gc.get_objects() if type(item).__name__ == 'Line')\ndef agent(task):\n" \
@@ -343,7 +350,7 @@ def test_every_ending_is_the_agents_own(trial, capfd, how):
     envelope = trial(LINE + code)
     [failure] = events(envelope, "agent_failed")
     assert failure["error_type"] == kind and words in failure["message"]
-    assert envelope.attempt.terminal_reason == "ADAPTER_ERROR:AgentError"
+    assert envelope.attempt.terminal_reason in ("ADAPTER_ERROR:AgentError", f"AGENT_ERROR:{kind}: {failure['message']}")
     assert envelope.source_facts["usage"]["dollars_measured"] == 0.01                    # what arrived before the end counts
     assert capfd.readouterr().out == "before the end"
 

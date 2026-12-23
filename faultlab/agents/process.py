@@ -228,7 +228,6 @@ class PathAgent(OwnAgent):
             await process.send({"answers": TRIAL, "pack_id": brief.pack_id, "limits": bridge.limits,
                                 "intent": {key: session.intent[key] for key in ("task_text", *brief.details)}})
             report, problem = await self._answer(process, bridge)
-            _tell(session, "agent_ends")
             bridge.close("The trial has ended")
             session.submit(_with_evidence_ids(report, session) if brief.cites_evidence_ids else report, problem)
         except AgentError as error:
@@ -243,6 +242,8 @@ class PathAgent(OwnAgent):
                 raise AgentNotReady("The trial has ended before the agent was loaded") from None
             raise
         finally:
+            if ready:
+                _tell(session, "agent_ends")
             bridge.close("The trial has ended")
             await process.end()
 

@@ -16,7 +16,7 @@ import sys
 from types import ModuleType
 from typing import Any, Callable
 
-from faultlab.agents.function_agent import FunctionAgent
+from faultlab.agents.function_agent import FunctionAgent, OwnAgent
 from faultlab.agents.own_files import Clash, FilesPythonFinds, OwnFiles, packages
 from faultlab.agents.process import AgentNotReady, AgentRefused, PathAgent, load_once
 from faultlab.core import FaultLabError
@@ -27,7 +27,7 @@ class AgentLoadError(FaultLabError, ValueError):
     """The agent could not be loaded; the message says why and what to change."""
 
 
-def load_agent(agent: str | Callable, *, settings: dict | None = None, model: str | None = None) -> FunctionAgent:
+def load_agent(agent: str | Callable, *, settings: dict | None = None, model: str | None = None) -> OwnAgent:
     """The adapter for a user's agent, given as ``"path/to/my_agent.py:function"`` or as the function itself.
 
     ``settings`` is a small JSON object that becomes part of the agent's identity. It is required for a callable that carries

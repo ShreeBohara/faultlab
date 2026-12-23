@@ -1,6 +1,51 @@
 # ADR: should every own agent run in a process of its own?
 
-Date: 2026-12-22. Status: accepted on 2026-12-22, to be built before 0.1. The text below describes the state before that work.
+Date: 2026-12-22. Status: accepted and built on 2026-12-22. The next section says what was built. The text after it is the note that
+was decided on, and describes the state before that work.
+
+## As built
+
+**An agent named by its path (`my_agent.py:agent`) runs in a new process for each trial. An agent given as a function runs in the
+user's program, as before.** The code is in `faultlab/agents/process.py` (the lab's side) and `child.py` (the agent's side).
+
+- **The lab never imports the agent's file,** also not to load it. `load_agent` starts a process that loads the file, says what it
+  found, and ends. So the top level of the file runs once at the start and once more for each trial: **no paid calls there.**
+- **The end of a trial.** The process is asked to stop. One second later it is ended, with everything in its group. If the lab itself
+  dies, also through `kill -9`, the process notices and ends in the same way.
+- **Every way to end is the agent's own** and the batch goes on: `sys.exit`, `os._exit`, a crash in C code, killed for its memory, or
+  nonsense on the connection. What the agent reported before that still counts. A Python that cannot start, and a file that takes more
+  than two minutes to load, are not blamed on the agent (`AgentNotReady`).
+- **Files.** Each trial compares the hashes of the agent's files before any of its code runs. After a change the trial ends as
+  `FilesChanged`, with a sentence that names the file, and is not scored. A helper in a `src/` folder that the agent opens itself
+  now belongs to its identity too.
+- **What the lab can read:** `own_files` (name and hash of each helper), `packages` (what the agent imports, with versions, as its
+  own process found them) and `wrong_file` (None, or why nobody may score the trial). Both kinds of agent have them.
+
+**The same records both ways.** One set of tests runs the same agents as a path and as a function, and compares the whole record:
+both tasks on all 14 public cases, refused calls, errors, reports, costs, shortened folders and removed secrets.
+
+**Differences that stay:**
+
+| | Named by its path | Given as a function |
+|---|---|---|
+| Kept between trials | nothing | clients, locks and caches |
+| Start of each trial | at least 0.3 s, plus the agent's own imports. It does not count as the agent's time once package 3 is merged | nothing |
+| The time limit | ends the process and all its threads and programs | asks its tasks to stop, also those on a loop of its own that has used a tool. Threads go on |
+| `os._exit`, a crash in C code | ends the trial | ends the lab |
+| Two agents with a `tools.py` each | fine | refused, or noticed when it has run |
+| `print` | shown at once. pytest's `capfd` sees it, `capsys` does not | both see it |
+| Mocks and closures of a test | do not work | work |
+| Windows | not yet: a clear message says to give the function | works as before |
+
+**Limits.** A program that the agent puts into a session of its own goes on. A changed file ends every remaining trial before
+anything runs, but does not stop the batch at once; that would be a change in the command line. If an agent changes its own files
+while it runs, the next trial is refused. The agent's process gets the lab's folder, environment, `sys.path` and `sys.argv`, but not an
+import hook that the program added to `sys.meta_path` itself.
+
+**Corrected:** the cost table below gives 0.06 s for a new process. That prototype took less over than the real one, which loads the
+part of FaultLab the agent needs. The real figure is at least 0.3 s on a quiet machine.
+
+**Closed by this:** R4, P3, S2, S6 and S7 for path agents; S3 and S4 for both (tried in all four orders of path and function).
 
 Today an own agent runs inside the lab's program, in one lasting thread with one event loop. Many cases from the reviews of
 package 2 come from this sharing. The alternatives are one process for all trials of an agent, or a new process for each trial.
