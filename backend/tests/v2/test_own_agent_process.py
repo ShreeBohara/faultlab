@@ -312,8 +312,8 @@ def quick(names, *some):
     return [name if name in some else pytest.param(name, marks=pytest.mark.slow(part=2)) for name in names]
 
 
-@pytest.mark.parametrize("name", quick(BOTH_WAYS, "a correct agent, orders", "a correct agent, bookings", "async, three calls at once", "refused calls",
-                                       "an error with a folder and a secret", "a report that is no JSON", "usage, and more than the money limit"))
+@pytest.mark.parametrize("name", quick(BOTH_WAYS, "a correct agent, orders", "async, three calls at once", "refused calls",
+                                       "an error with a folder and a secret", "usage, and more than the money limit"))
 def test_a_path_and_a_function_leave_the_same_record(trial, name):
     code, options = BOTH_WAYS[name]
     path, function = (facts(trial(code, way=way, **options)) for way in ("path", "function"))
