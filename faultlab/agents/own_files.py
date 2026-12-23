@@ -27,6 +27,7 @@ from typing import Any
 import warnings
 
 import faultlab
+from faultlab.agents.folders import from_home
 from faultlab.agents.task import PYTHON
 
 _INSTALLED = ("site-packages", "dist-packages")
@@ -42,11 +43,11 @@ class Clash(Exception):
 
     def __init__(self, message: str, *paths: Path | None):
         super().__init__(message)
-        named = {path: path.resolve().parts for path in paths if path is not None}
+        named = {path: from_home(path.resolve()).parts for path in paths if path is not None}
         parts = next((number for number in (2, 3, 4) if len({ends[-number:] for ends in named.values()}) == len(set(named.values()))), 5)
         for path in sorted(named, key=lambda path: -len(str(path))):
             message = message.replace(str(path), "/".join(named[path][-parts:]))
-        self.short = message                           # for the record: no full path
+        self.short = message                           # for the record: no full path, and not the name of the home folder
 
 
 class OwnFiles:

@@ -9,6 +9,7 @@ import pytest
 
 from faultlab.agents import folders, load_agent
 from faultlab.agents.folders import Folders
+from faultlab.agents.own_files import Clash
 from faultlab.core import Caps
 from faultlab.evidence import EnvSpec, TrialAttempt, plan_hash, validate_structure
 from faultlab.lab import TrialStore, TrialWorker
@@ -160,6 +161,14 @@ def test_the_values_of_both_tasks_stay(home):
 
 def _nothing(task):
     return None
+
+
+@pytest.mark.parametrize(("mine", "other", "expected"), [
+    ("tools.py", "b/tools.py", "~/tools.py b/tools.py"), ("a/x/y/tools.py", "b/x/y/tools.py", "a/x/y/tools.py b/x/y/tools.py"),
+    ("x/y/tools.py", "b/x/y/tools.py", "~/x/y/tools.py b/x/y/tools.py")])
+def test_the_message_about_a_wrong_helper_file_does_not_name_the_home_folder(home, mine, other, expected):
+    home = home.resolve()
+    assert Clash(f"{home / mine} {home / other}", home / mine, home / other).short == expected
 
 
 def test_a_name_with_spaces_and_accents(monkeypatch):

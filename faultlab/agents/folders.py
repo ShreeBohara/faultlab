@@ -51,6 +51,12 @@ class Folders:
         return value
 
 
+def from_home(path: Path) -> Path:
+    """``path`` with the home folder written as ``~``."""
+    homes = (home for one in _homes() for home in _forms(one) if path.is_relative_to(home))
+    return next((Path("~", path.relative_to(home)) for home in homes), path)
+
+
 def _shorter(name: str, match: re.Match) -> str:
     found = match.groupdict()
     if found.get("tail"):                              # a text that was cut in the middle of the home folder
@@ -136,4 +142,4 @@ def _cut(home: Path) -> str:
     return rf"{head}|(?P<tail>\.\.\.(?:{_BETWEEN})?(?:{tails})(?={_SLASH}))"
 
 
-__all__ = ["Folders"]
+__all__ = ["Folders", "from_home"]
