@@ -215,7 +215,8 @@ class PathAgent(OwnAgent):
             raise ProtocolError(f"No task text is written for {session.pack.pack_id}")
         session.expect_reported_usage()
         bridge = Bridge(session, brief, limits_for(session, brief), folders=self._folders)
-        process, ready, self.wrong_file = AgentProcess(self._file, self._name, self._also), False, None
+        self.wrong_file = None                         # first: starting the process can fail
+        process, ready = AgentProcess(self._file, self._name, self._also), False
         try:
             try:
                 _, _, self.packages = await process.load(self._files)

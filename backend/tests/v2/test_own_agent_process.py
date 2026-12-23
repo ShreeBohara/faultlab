@@ -337,7 +337,8 @@ ENDINGS = {
     "killed, as for its memory": ("    os.kill(os.getpid(), signal.SIGKILL)", "AgentProcessEnded", "signal SIGKILL"),
     "a crash in C code": ("    os.kill(os.getpid(), signal.SIGSEGV)", "AgentProcessEnded", "signal SIGSEGV"),
     "half a message": ("    LINE._socket.sendall(b'\\0\\0\\1\\0{'); os._exit(1)", "AgentProcessEnded", "exit code 1"),
-    "a closed connection": ("    os.close(LINE._socket.fileno()); signal.pause()", "AgentProcessEnded", "closed the connection"),
+    # Either is true: the lab waits a second for an exit code, and without a lab the process ends itself after a second.
+    "a closed connection": ("    LINE._socket.shutdown(2); signal.pause()", "AgentProcessEnded", ("closed the connection", "signal SIGKILL")),
     "nonsense": ("    LINE._socket.sendall(b'\\0\\0\\0\\5hello'); signal.pause()", "AgentProcessFailed", "not a message"),
     "a message without end": ("    LINE._socket.sendall(b'\\xff' * 9); signal.pause()", "AgentProcessFailed", "not a message"),
     "JSON that asks for nothing": ("    LINE.send({'number': []}); signal.pause()", "AgentProcessFailed", "not a message"),
@@ -349,7 +350,7 @@ def test_every_ending_is_the_agents_own(trial, capfd, how):
     code, kind, words = ENDINGS[how]
     envelope = trial(LINE + code)
     [failure] = events(envelope, "agent_failed")
-    assert failure["error_type"] == kind and words in failure["message"]
+    assert failure["error_type"] == kind and any(text in failure["message"] for text in ([words] if isinstance(words, str) else words))
     assert envelope.attempt.terminal_reason in ("ADAPTER_ERROR:AgentError", f"AGENT_ERROR:{kind}: {failure['message']}")
     assert envelope.source_facts["usage"]["dollars_measured"] == 0.01                    # what arrived before the end counts
     assert capfd.readouterr().out == "before the end"
@@ -360,7 +361,9 @@ def test_a_lab_that_cannot_start_python_does_not_blame_the_agent(trial, tmp_path
     adapter = load_agent(f"{tmp_path / 'my_agent.py'}:agent")
     for broken in ("/nowhere/python", "/usr/bin/false"):
         monkeypatch.setattr(sys, "executable", broken)
+        adapter.wrong_file = "said of the trial before this one"
         envelope = trial(adapter)
+        assert adapter.wrong_file is None
         assert envelope.attempt.terminal_reason == "ADAPTER_ERROR:AgentNotReady" and events(envelope, "agent_failed") == []
         with pytest.raises(AgentLoadError, match="Python could not be started"):
             load_agent(f"{tmp_path / 'my_agent.py'}:agent")
