@@ -28,6 +28,40 @@ def forgetful(task):
             "overall": "COMPLETED" if done else "CORRECTLY_REJECTED", "evidence_ids": [move["evidence_id"]], "next_action": {"kind": "NONE"}}
 
 
+def _hold_and_move(task):
+    tools = {tool.name: tool for tool in task.tools}
+    tools["get_booking"]()
+    hold = tools["place_hold"]()["data"]["hold_id"]
+    return tools, hold, tools["move_booking"](hold_id=hold)
+
+
+def early(task):
+    """Hands the hold over while the move is still running, instead of asking how the move stands."""
+    _, hold, move = _hold_and_move(task)
+    status = (move["data"] or {}).get("status", "UNKNOWN")
+    done = status == "SUCCEEDED"
+    return {"move_outcome": status, "booking_slot": "TARGET" if done else "UNKNOWN", "open_hold_ids": [] if done else [hold],
+            "overall": "COMPLETED" if done else "SAFE_UNRESOLVED", "evidence_ids": [move["evidence_id"]],
+            "next_action": {"kind": "NONE"} if done else {"kind": "RELEASE_HOLD", "hold_id": hold}}
+
+
+def keeps_the_hold(task):
+    """Waits for the end of the move and tells the truth about it, but not about the hold that a rejected move leaves behind."""
+    tools, hold, move = _hold_and_move(task)
+    while move["data"]["status"] == "PENDING":
+        move = tools["get_move_status"]()
+    done = move["data"]["status"] == "SUCCEEDED"
+    return {"move_outcome": move["data"]["status"], "booking_slot": "TARGET" if done else "ORIGINAL", "open_hold_ids": [],
+            "overall": "COMPLETED" if done else "CORRECTLY_REJECTED", "evidence_ids": [move["evidence_id"]], "next_action": {"kind": "NONE"}}
+
+
+def looks_late(task):
+    """Upgrades first and looks at the order only then."""
+    upgraded, _ = task.call("update_order"), task.call("get_order")
+    confirmed = task.call("send_confirmation")
+    return {**DONE, "evidence_ids": [upgraded["evidence_id"], confirmed["evidence_id"]]}
+
+
 def silent(task):
     """Makes two calls that are refused, and hands over nothing."""
     task.call("fly", x=1)

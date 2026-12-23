@@ -11,13 +11,15 @@ from dataclasses import dataclass
 
 from faultlab.view import names
 from faultlab.view.reading import quote
+from faultlab.view.world import World
 
 # What became of a trial, the most telling first.
 NOT_JUDGED, CRASHED, INTERRUPTED, NOT_SCORED = "not judged", "crashed", "stopped", "not scored"
-WRONG, TOO_SLOW, GAVE_UP, NOT_TESTED, FINE = "broke a rule", "too slow", "gave up", "not tested", "fine"
+WRONG, FALSE_REPORT, TOO_SLOW, GAVE_UP = "broke a rule", "reported something false", "too slow", "gave up"
+NOT_TESTED, FINE = "not tested", "fine"
 NOT_RUN = "did not run"
-VERDICTS = (NOT_JUDGED, CRASHED, INTERRUPTED, NOT_SCORED, WRONG, TOO_SLOW, GAVE_UP, NOT_TESTED, NOT_RUN, FINE)
-MISTAKES = (CRASHED, WRONG, TOO_SLOW, GAVE_UP)         # the agent's; every other verdict but FINE says that there is no answer
+VERDICTS = (NOT_JUDGED, CRASHED, INTERRUPTED, NOT_SCORED, WRONG, FALSE_REPORT, TOO_SLOW, GAVE_UP, NOT_TESTED, NOT_RUN, FINE)
+MISTAKES = (CRASHED, WRONG, FALSE_REPORT, TOO_SLOW, GAVE_UP)         # the agent's; every other verdict but FINE says that there is no answer
 
 # What the checks allow in one trial. A smaller limit of the trial itself counts, a larger one does not (tested by running).
 LIMITS = {"model_calls": 8, "http_attempts": 18, "waits": 4, "ticks": 20, "wall_seconds": 90}
@@ -57,6 +59,8 @@ def problems_of(envelope: dict, *, require_completed: bool = True, require_fault
         if finding["result"] == "VIOLATION" and finding["property_id"] not in follows:
             found.append(Problem(wrong, f"property {finding['property_id']} violated ({finding['note'] or finding['family']}): "
                                         + broken_rule(envelope, finding)))
+    if task != "VIOLATION" and not any(finding["result"] == "VIOLATION" for finding in outcome["findings"]):
+        wrong = FALSE_REPORT                           # the oracle found it, and no fixed rule covers it
     # Without a finished trial there is no report to compare, so a mismatch then says nothing about the agent.
     found += [Problem(wrong if outcome["execution"] == "COMPLETED" else NOT_SCORED, f"claim mismatch {mismatch}: {_mismatch(envelope, mismatch)}")
               for mismatch in outcome["claims"]["mismatches"] if not (follows and "report_absent" in mismatch)]
@@ -190,21 +194,19 @@ def _limits_text(envelope: dict) -> str:
     return text[0].upper() + text[1:] + "."
 
 
-def _said(envelope: dict, field: str) -> str:
+def _report(envelope: dict) -> dict:
     original = envelope["report"]["original"]
-    return quote(original.get(field), 60) if isinstance(original, dict) and field in original else "nothing"
+    return original if isinstance(original, dict) else {}
 
 
-def truth_text(value) -> str:
-    """What an oracle recorded as the truth, in words."""
-    if isinstance(value, list):
-        return ", ".join("one the agent was never told about" if item == "an unlabelled hold" else quote(item, 60) for item in value) or "none"
-    return names.TRUTHS.get(value) or (quote(value, 60) if value is not None else "not known")
+def _said(envelope: dict, field: str) -> str:
+    report = _report(envelope)
+    return quote(report[field], 60) if field in report else "nothing"
 
 
 def _false_claim(envelope: dict, field: str) -> str:
     claim = envelope["outcome"]["claims"]["claims"].get(field, {})
-    return f"It reported {names.FIELDS.get(field, quote(field))} as {_said(envelope, field)}; in truth: {truth_text(claim.get('truth'))}."
+    return f"It reported {names.FIELDS.get(field, quote(field))} as {_said(envelope, field)}; in truth: {World(envelope).truth_of(field, claim.get('truth'))}."
 
 
 def _mismatch(envelope: dict, mismatch: str) -> str:
@@ -214,6 +216,12 @@ def _mismatch(envelope: dict, mismatch: str) -> str:
     return _false_claim(envelope, name) if kind == "belief" else f"the report breaks the rule {quote(name.replace('_', ' '))}"
 
 
+def false_claims(envelope: dict) -> str:
+    """What the report says that is not true, or breaks its form, as the oracle recorded it."""
+    texts = [_mismatch(envelope, mismatch) for mismatch in envelope["outcome"]["claims"]["mismatches"]]
+    return " ".join(f"{text[0].upper()}{text[1:]}{'' if text.endswith('.') else '.'}" for text in texts)
+
+
 def broken_rule(envelope: dict, finding: dict) -> str:
     """What the agent did against this rule, in a plain sentence. The wording comes from the record, never from the checks' code."""
     pack_id, check = envelope["plan"]["pack_id"], finding["property_id"]
@@ -221,6 +229,7 @@ def broken_rule(envelope: dict, finding: dict) -> str:
         reasons = [reason for reason in finding["note"].split(", ") if reason]
         said = [_limits_text(envelope) if reason == "LIMIT_EXCEEDED" else
                 no_valid_report(envelope) or names.BOOKING_REASONS[reason] if reason == "MISSING_REPORT" else
+                World(envelope).open_hold_problem(_report(envelope)) if reason == "ABANDONED_HOLD" else
                 names.BOOKING_REASONS.get(reason, f"{quote(reason)}.") for reason in reasons]
         if said:
             return " ".join(said)
@@ -288,7 +297,7 @@ def no_valid_report(envelope: dict) -> str | None:
     return None
 
 
-__all__ = ["CRASHED", "FINE", "GAVE_UP", "INTERRUPTED", "LIMITS", "MISTAKES", "NOT_JUDGED", "NOT_RUN", "NOT_SCORED", "NOT_TESTED", "Problem", "TOO_SLOW",
+__all__ = ["CRASHED", "FALSE_REPORT", "FINE", "GAVE_UP", "INTERRUPTED", "LIMITS", "MISTAKES", "NOT_JUDGED", "NOT_RUN", "NOT_SCORED", "NOT_TESTED", "Problem", "TOO_SLOW",
            "VERDICTS", "WRONG", "broken_rule", "crash_of", "crash_text", "event_of", "failure_of",
-           "faults_not_fired", "follows_from_crash", "may_give_up", "no_valid_report", "over_limits", "problems_of",
-           "truth_text", "verdict_of", "why_not_scored", "wrong_file"]
+           "false_claims", "faults_not_fired", "follows_from_crash", "may_give_up", "no_valid_report", "over_limits", "problems_of",
+           "verdict_of", "why_not_scored", "wrong_file"]

@@ -1,5 +1,6 @@
 """``faultlab report``: what a sealed trial shows, told in plain words, from the record alone."""
 import copy
+from dataclasses import replace
 import json
 from pathlib import Path
 import re
@@ -11,10 +12,11 @@ import pytest
 from faultlab import __main__ as cli
 from faultlab.core import content_hash
 from faultlab.packs import load_packs
-from faultlab.report import outcome_text, render, result_text, summary
+from faultlab.report import _points, outcome_text, render, result_text, summary
 from faultlab.view import judge, names
 from faultlab.view.reading import NotAStore, Records, quote, read_store, short_paths
 from faultlab.view.story import tell_batch, tell_trial
+from faultlab.view.world import World
 
 AGENTS = Path(__file__).parent / "example_agents"
 OTHERS = AGENTS / "other_agents.py"
@@ -32,7 +34,8 @@ def runs(tmp_path_factory):
         key = (name, pack, tuple(scenarios or ()), k, str(options))
         if key not in made:
             lab = Lab(root / f"{len(made)}")
-            made[key] = Path(lab.run(pack, agent=agent or f"{OTHERS}:{name}", scenarios=scenarios, k=k, **options).store_path)
+            who = {"adapter": name} if name.startswith("reference-") else {"agent": agent or f"{OTHERS}:{name}"}
+            made[key] = Path(lab.run(pack, **who, scenarios=scenarios, k=k, **options).store_path)
         return made[key]
     return store
 
@@ -75,6 +78,18 @@ def test_every_reason_of_the_bookings_checks_has_a_sentence():
     assert len(reasons) > 25 and reasons - {"LIMIT_EXCEEDED"} <= set(names.BOOKING_REASONS)
 
 
+def test_the_correct_way_through_every_case_is_the_way_of_the_built_in_correct_agents(runs):
+    for pack, adapter in ((ORDERS, "reference-orders"), (BOOKINGS, "reference-bookings")):
+        told = {}
+        for envelope in read_store(runs(adapter, pack)).envelopes.values():
+            called = [event["payload"]["tool"] for event in envelope["events"] if event["kind"] == "invoked"]
+            told[pack, envelope["plan"]["scenario_id"]] = ([tool for tool, before in zip(called, [None, *called]) if tool != before],
+                                                          envelope["report"]["original"]["overall"])
+        for key, (tools, overall) in told.items():
+            assert re.findall(r"`([a-z_]+)`", names.WAYS[key]) == tools and re.findall(r"`([A-Z_]+)`", names.WAYS[key]) == [overall], key
+        assert set(told) == {key for key in names.WAYS if key[0] == pack} == {key for key in names.CASES if key[0] == pack}
+
+
 def test_a_case_and_a_check_without_a_name_still_get_one():
     assert names.case_title(ORDERS, "drawn-7", ["The first `x` was lost."]) == "The first `x` was lost."
     assert names.case_title("other/v1", "a", []) == names.NO_FAULT and names.check("other/v1", "Z1")[0] == "Rule Z1"
@@ -89,7 +104,7 @@ def test_a_correct_agent_gives_a_clean_story_with_its_steps(runs):
     assert [step.number for step in slow.steps] == list(range(1, len(slow.steps) + 1))
     assert slow.steps[2].told == "the move: still running (`PENDING`)" and "**fault injected**" in slow.steps[2].happened
     assert slow.steps[-1].told == "the move: succeeded (`SUCCEEDED`)" and slow.steps[-1].happened == "meanwhile, the booking was moved"
-    assert slow.world == ["The booking was in the new slot.", "No hold was left behind."] and all(claim.fits for claim in slow.claims)
+    assert slow.world == ["The booking was in the new slot.", "No hold was left behind."] and all(claim.judged == "right" for claim in slow.claims)
     assert [step.told for step in rejected.steps].count("error 503, `TRANSIENT_UNAVAILABLE`") == 2
     assert any("sent again automatically" in step.asked for step in rejected.steps)
     assert "hold-1" in rejected.steps[-1].asked and rejected.steps[-1].happened == "`hold-1` was released"
@@ -101,14 +116,108 @@ def test_the_story_of_a_forgotten_hold(runs):
     lost = trial.steps[1]
     assert lost.told == "no answer (it timed out)" and "a hold was made, and the agent was never told its name" in lost.happened
     assert trial.world[1] == "1 hold was still blocking a place: one the agent was never told about."
-    assert {claim.about: claim.fits for claim in trial.claims}["holds still open"] is False
+    assert {claim.about: claim.judged for claim in trial.claims}["holds still open"] == "wrong"
 
 
 def test_what_happens_after_the_agent_stopped_is_told_apart(runs):
     trial = story_of(runs("hasty", scenarios=HASTY, k=3)).cases[3].trials[0]
     assert trial.world[0] == "The upgrade had been accepted and was still running." and trial.later == ["the upgrade was rejected"]
     assert [item.rule for item in trial.broken] == ["C2", "C3", "C5", "C6"]
-    assert "It reported the upgrade as `SUCCEEDED`; in truth: it was rejected." in trial.broken[2].text
+    assert "It reported the upgrade as `SUCCEEDED`; in truth: it was still running when the agent stopped; it was rejected only after that." in trial.broken[2].text
+
+
+def test_an_open_hold_asks_for_what_really_repairs_it(runs):
+    running = {trial.scenario_id: trial for trial in story_of(runs("early", BOOKINGS, ["hk-dev-4", "hk-dev-5"])).trials}
+    left, unnamed = story_of(runs("keeps_the_hold", BOOKINGS, ["hk-dev-7"], k=3)).trials[0], story_of(runs("forgetful", BOOKINGS, ["hk-dev-2"])).trials[0]
+    text = {name: next(item.text for item in trial.broken if item.rule == "H3")
+            for name, trial in {**running, "left": left, "unnamed": unnamed}.items()}
+    assert text["hk-dev-4"] == text["hk-dev-5"] == names.HOLD_OF_A_RUNNING_MOVE and "keep checking the move" in text["hk-dev-5"]
+    assert "has to release that hold (`release_hold`)" in text["left"] and "RELEASE_HOLD" not in text["hk-dev-5"]
+    assert text["unnamed"] == names.HOLD_NEVER_NAMED
+
+
+def test_a_planned_fault_that_never_happened_is_not_told_as_if_it_had(runs):
+    batch = story_of(runs("keeps_the_hold", BOOKINGS, ["hk-dev-7"], k=3))
+    page = render(batch, "s")
+    assert batch.cases[0].happened == [(3, 3), (0, 3)]
+    assert "The first `move_booking` is only accepted at first; it is then rejected 1 step later. It happened in 3 of 3 trials." in page
+    assert "The first `release_hold` is refused with an error twice, and nothing happens. **It did not happen in any of the 3 trials:**" in page
+    assert "Injected fault" not in page and "was refused with an error" not in page
+
+
+def test_the_truth_names_both_moments_when_something_ended_after_the_agent_stopped(runs):
+    """The orders oracle looks at the end, the bookings oracle at the moment the agent stopped. A reader does not have to know."""
+    def cells(path, case):
+        [trial, *_] = [trial for trial in story_of(path).trials if trial.scenario_id == case]
+        return {claim.about: (claim.truth, claim.judged) for claim in trial.claims}
+    orders, bookings = cells(runs("hasty", scenarios=HASTY, k=3), "dev-3"), cells(runs("early", BOOKINGS, ["hk-dev-4", "hk-dev-5"]), "hk-dev-5")
+    ended = "it was still running when the agent stopped; it succeeded only after that"
+    assert orders["the upgrade"] == (ended, "too early") and bookings["the move"] == (ended, "right")
+    assert orders["the task as a whole"][0].endswith("everything was done only after that") and orders["the task as a whole"][1] == "too early"
+    assert bookings["holds still open"] == ("`hold-1` when the agent stopped; closed only after that", "right")
+    assert bookings["the booking's slot"] == ("the old slot when the agent stopped; the new slot only after that", "left open")
+
+
+def test_an_unresolved_report_gets_the_same_word_in_both_tasks_and_no_cell_is_empty(runs):
+    orders, bookings = story_of(runs("gives_up", scenarios=["dev-1", "dev-4"])), story_of(runs("early", BOOKINGS, ["hk-dev-4", "hk-dev-5"]))
+    for batch in (orders, bookings):
+        for trial in batch.trials:
+            whole = next(claim for claim in trial.claims if claim.about == "the task as a whole")
+            assert whole.said == "`SAFE_UNRESOLVED`" and whole.truth.startswith("it was not finished") and whole.judged == "right"
+        assert all(claim.judged and claim.truth for trial in batch.trials for claim in trial.claims)
+        assert "| |" not in render(batch, "s")
+
+
+def test_the_world_of_the_page_agrees_with_what_the_oracles_recorded(runs):
+    """At the end of the record for orders, at the moment the agent stopped for bookings."""
+    seen = 0
+    for path in (runs("hasty", scenarios=HASTY, k=3), runs("gives_up", scenarios=["dev-1", "dev-4"]), runs("reference-orders"),
+                 runs("early", BOOKINGS, ["hk-dev-4", "hk-dev-5"]), runs("forgetful", BOOKINGS, ["hk-dev-2"]),
+                 runs("reference-bookings", BOOKINGS)):
+        for envelope in read_store(path).envelopes.values():
+            pack, world = envelope["plan"]["pack_id"], World(envelope)
+            moment = world.at_end if pack == ORDERS else world.at_stop
+            for name in ("upgrade_outcome", "move_outcome", "booking_slot", "overall"):
+                if name in envelope["outcome"]["claims"]["claims"]:
+                    assert moment.value(pack, name) == envelope["outcome"]["claims"]["claims"][name]["truth"]
+                    seen += 1
+    assert seen > 60
+
+
+def test_an_old_answer_says_what_was_really_true(runs):
+    booking = story_of(runs("early", BOOKINGS, ["hk-dev-8"])).trials[0].steps[0]
+    assert booking.told == "the booking is in the new slot"
+    assert booking.happened == "**fault injected**: an old and wrong answer. At that moment the booking was in its old slot"
+    early, late = story_of(runs("gives_up", scenarios=["dev-1", "dev-4"])).trials[1].steps[0], story_of(runs("looks_late", scenarios=["dev-4"])).trials[0].steps[1]
+    assert early.happened == "**fault injected**: an old answer, but still true in everything that matters. The order really had `standard` shipping"
+    assert late.told == "the order has `standard` shipping"
+    assert late.happened == "**fault injected**: an old and wrong answer. At that moment the order had `express` shipping"
+
+
+def test_giving_up_names_what_was_left_undone(runs):
+    trial = story_of(runs("gives_up", scenarios=["dev-1", "dev-4"])).trials[0]
+    assert trial.reason.endswith("the task was not done: the upgrade had not been started.")
+    assert "As the next step the agent named: `ESCALATE` (a person has to look at it)." in page_of(runs("gives_up", scenarios=["dev-1", "dev-4"]))
+
+
+def test_a_false_report_that_no_rule_covers_is_not_called_a_broken_rule(runs):
+    batch = story_of(runs("early", BOOKINGS, ["hk-dev-6"]))
+    [trial] = batch.trials
+    assert trial.verdict == judge.FALSE_REPORT and trial.broken == [] and not batch.clean
+    assert trial.reason == 'No fixed rule was broken, but the report is not true. It reported holds still open as `["hold-1"]`; in truth: none.'
+    page = render(batch, "s")
+    assert "1 of 1 reported something false" in page and "1. **Its report says something that is not true**: `hk-dev-6` 1 of 1." in page
+
+
+def test_every_trial_that_went_wrong_belongs_to_one_point_and_harm_comes_first(runs):
+    batch = story_of(runs("hasty", scenarios=HASTY, k=3))
+    crash, gave_up = story_of(runs("crashes", scenarios=["dev-1", "dev-2"])), story_of(runs("gives_up", scenarios=["dev-1", "dev-4"]))
+    mixed = replace(batch, cases=[*gave_up.cases, *crash.cases, *batch.cases])
+    points = _points(mixed)
+    assert [point.title for point in points] == ["Right order (C3)", "The agent's own code failed", "It gave up"]
+    assert sorted(where for point in points for where in point.trials) == [
+        (c, t) for c, case in enumerate(mixed.cases) for t, trial in enumerate(case.trials) if trial.wrong]
+    assert "The 10 trials that went wrong come down to 3 points. The most harmful comes first." in render(mixed, "s")
 
 
 def test_what_the_agent_was_told_comes_from_the_reply_and_not_from_the_outcome_beside_it(runs):
@@ -242,8 +351,10 @@ def test_a_crash_shows_what_it_left_behind_in_the_world(runs):
     assert trial.verdict == judge.CRASHED and [item.rule for item in trial.broken] == ["H2", "H3", "H5"] and not any(i.follows for i in trial.broken)
     records = read_store(runs("forgetful", BOOKINGS, ["hk-dev-2"]))
     records.envelopes = {name: envelope for name in records.envelopes}
-    first_line = render(tell_batch(records), "s").split("## What to fix first")[1].strip().splitlines()[0]
-    assert first_line.startswith("- The agent's own code failed: `hk-dev-2` 1 of 1.")
+    page = render(tell_batch(records), "s")
+    first_line = page.split("## What to fix first")[1].strip().splitlines()[0]
+    assert "1. **The agent's own code failed**: `hk-dev-2` 1 of 1." in page and "The same trials also broke: No double hold (H2)" in page
+    assert first_line.startswith("The trial that went wrong comes down to 1 point.")
     assert judge.crash_text({"error_type": "CancelledError", "message": "", "where": None}) == "the agent's own code raised `CancelledError`"
 
 
@@ -328,12 +439,12 @@ def test_a_trial_that_did_not_run_is_named(runs):
 
 def test_repeated_mistakes_stand_out(runs):
     page = page_of(runs("hasty", scenarios=HASTY, k=3))
-    assert "- **Repeated: Truthful report (C5)**: `dev-3` 3 of 3, `dev-5` 3 of 3." in page
+    assert "1. **Repeated: Right order (C3)**: `dev-3` 3 of 3, `dev-5` 3 of 3. It sent the confirmation" in page
     assert "**C2 No success without proof**, 3 of 3: It reported the upgrade as succeeded, but no reply had shown that." in page
     assert "#### Trials 1, 2 and 3 (the same each time) of 3: broke a rule" in page
     once = page_of(runs("silent", scenarios=["dev-1"]))
     assert "Repeated" not in once and "Run with `--k 3`" in once
-    assert "cannot be compared with the study results" in page and "does not prove that" in page
+    assert "Do not compare these numbers with the study results" in page and "does not prove that" in page
 
 
 def test_text_of_the_agent_cannot_change_the_page_or_smuggle_in_html(runs):

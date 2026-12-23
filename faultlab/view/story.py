@@ -15,10 +15,18 @@ from dataclasses import dataclass, field, replace
 
 from faultlab.view import judge, names
 from faultlab.view.reading import Records, quote
+from faultlab.view.world import SERVICES, World
 
 _HOLD_WORDS = {"ACTIVE": "open", "CONSUMED": "used by the move", "RELEASED": "released", "EXPIRED": "run out"}
-_SERVICES = {"orders": "the upgrade", "notifications": "the confirmation"}
 _REFUSED_BY_LAB = {"HOLD_ID_NOT_DELIVERED": "no reply had ever named this hold"}
+
+
+RIGHT, WRONG, RIGHT_LATER, OUTDATED, OPEN, NOT_COMPARED = "right", "wrong", "too early", "no longer true", "left open", "not compared"
+JUDGED = {RIGHT: "", WRONG: "",
+          RIGHT_LATER: "it became true only after the agent had stopped",
+          OUTDATED: "it was the last thing the agent was told, but it had changed since",
+          OPEN: "the agent did not commit itself, so there is nothing to be right or wrong about",
+          NOT_COMPARED: "FaultLab did not compare this with the truth"}
 
 
 @dataclass(frozen=True)
@@ -34,7 +42,7 @@ class Claim:
     about: str
     said: str
     truth: str
-    fits: bool | None                                  # None: neither right nor wrong can be shown
+    judged: str                                        # one of JUDGED
 
 
 @dataclass(frozen=True)
@@ -51,6 +59,8 @@ class TrialStory:
     scenario_id: str
     verdict: str                                       # one of judge.VERDICTS
     reason: str = ""                                   # one sentence when the verdict is not "fine"
+    crash: str = ""                                    # the error and its place, when the agent crashed
+    happened: list[bool] = field(default_factory=list) # for each planned fault of the case: whether it happened in this trial
     steps: list[Step] = field(default_factory=list)
     world: list[str] = field(default_factory=list)     # what there was when the agent stopped
     later: list[str] = field(default_factory=list)     # what still happened after that
@@ -76,8 +86,14 @@ class TrialStory:
 class CaseStory:
     scenario_id: str
     title: str
-    faults: list[str]
+    faults: list[str]                                  # as planned
     trials: list[TrialStory]
+
+    @property
+    def happened(self) -> list[tuple[int, int]]:
+        """For each planned fault: in how many trials it really happened, and how many trials ran."""
+        ran = [trial.happened for trial in self.trials if trial.verdict != judge.NOT_RUN]
+        return [(sum(one[index] for one in ran), len(ran)) for index in range(len(self.faults))]
 
     @property
     def wrong(self) -> int:
@@ -161,14 +177,14 @@ def tell_trial(envelope: dict, *, allow_unresolved: bool | Collection[str] = Fal
     """One sealed trial (an envelope as plain JSON data) as a story."""
     pack_id, outcome = envelope["plan"]["pack_id"], envelope["outcome"]
     verdict = judge.verdict_of(judge.problems_of(envelope, allow_unresolved=allow_unresolved))
-    world = _World(envelope)
+    world = World(envelope)
     usage = envelope["source_facts"].get("usage") or {}
     measured = usage.get("model_use") != "not_reported"
     report = envelope["report"]["original"]
     report = report if isinstance(report, dict) else {}
     notes = _notes(envelope, verdict)
     if verdict in judge.MISTAKES and judge.faults_not_fired(outcome["exposure"]):
-        notes.append("The planned fault never happened in this trial, because the agent did not make the request it waits for.")
+        notes.append("A planned fault never happened in this trial, because the agent did not make the request it waits for.")
     if verdict == judge.TOO_SLOW:                      # the reason says it already
         notes = [note for note in notes if "its time limit of" not in note]
     broken = [Broken(f["property_id"], names.check(pack_id, f["property_id"])[0], judge.broken_rule(envelope, f),
@@ -176,13 +192,24 @@ def tell_trial(envelope: dict, *, allow_unresolved: bool | Collection[str] = Fal
               for f in outcome["findings"] if f["result"] == "VIOLATION"]
     return TrialStory(
         attempt_id=envelope["attempt"]["attempt_id"], scenario_id=envelope["plan"]["scenario_id"], verdict=verdict,
-        reason=_reason(envelope, verdict), steps=_steps(envelope, world), world=world.at_the_end(), later=world.later,
-        claims=_claims(envelope, report), next_step=_next_step(report), proof=_proof(envelope, report), broken=broken, notes=notes,
+        reason=_reason(envelope, verdict, world), crash=_crash(envelope) if verdict == judge.CRASHED else "",
+        happened=_happened(envelope), steps=_steps(envelope, world), world=world.when_it_stopped(), later=world.later,
+        claims=_claims(envelope, report, world), next_step=_next_step(report), proof=_proof(envelope, report), broken=broken, notes=notes,
         model_calls=usage.get("model_calls") if measured else None, dollars=outcome["cost"]["dollars_measured"] if measured else None,
         seconds=outcome["cost"]["wall_seconds"])
 
 
-def _reason(envelope: dict, verdict: str) -> str:
+def _crash(envelope: dict) -> str:
+    crash = judge.crash_of(envelope)
+    return quote(crash.get("error_type", "an error")) + (f" at {quote(crash['where'])}" if crash.get("where") else "")
+
+
+def _happened(envelope: dict) -> list[bool]:
+    fired = {fault["fault_id"] for fault in envelope["outcome"]["exposure"]["faults"] if fault["triggered"] is True}
+    return [placement["fault_id"] in fired for placement in envelope["plan"]["schedule"]["placements"]]
+
+
+def _reason(envelope: dict, verdict: str, world: World) -> str:
     if verdict == judge.NOT_JUDGED:
         found = judge.problems_of(envelope)
         text = next(p.text for p in found if p.kind == judge.NOT_JUDGED).removeprefix("not judged: ")
@@ -195,24 +222,30 @@ def _reason(envelope: dict, verdict: str) -> str:
     if verdict == judge.NOT_SCORED:
         why = judge.why_not_scored(envelope)
         return f"Not scored: {why}."
+    if verdict == judge.FALSE_REPORT:
+        return f"No fixed rule was broken, but the report is not true. {judge.false_claims(envelope)}"
     if verdict == judge.TOO_SLOW:
         seconds = envelope["outcome"]["cost"]["wall_seconds"]
         if envelope["attempt"]["terminal_reason"] == "WALL_CAP_REACHED":
             return f"The agent had not finished after {seconds:.0f} seconds, the time limit of the trial, so FaultLab ended it."
         return f"Everything else was right, but the agent took {seconds:.0f} seconds, and this task's rules allow {judge.LIMITS['wall_seconds']}."
     if verdict == judge.GAVE_UP:
-        return "The agent reported the task as unresolved. That breaks no rule, but the task was not done."
+        left = world.unfinished()
+        return "The agent reported the task as unresolved. That breaks no rule, but " + (
+            f"the task was not done: {left}." if left else "the task did have its end, and the agent did not find that out or did not say so.")
     if verdict == judge.NOT_TESTED:
-        return "The planned fault never happened, because the agent did not make the request it waits for. This trial proves nothing about it."
+        return "A planned fault never happened, because the agent did not make the request it waits for. This trial proves nothing about it."
     return ""
 
 
 # -- the steps -----------------------------------------------------------------------------------------
 
-def _steps(envelope: dict, world: "_World") -> list[Step]:
+def _steps(envelope: dict, world: World) -> list[Step]:
     steps, asked, number, answered = [], {}, 0, set()
     calls = {call["call_id"]: call for call in envelope["source_facts"].get("calls") or []}
     sent: Counter = Counter()
+    old = {fault.get("attempt_ref") for fault in envelope["outcome"]["exposure"]["faults"]
+           if fault["triggered"] is True and fault["fault_id"].startswith("F3:")}
     for event in envelope["events"]:
         payload = event["payload"] if isinstance(event["payload"], dict) else {}
         if event["kind"] == "invoked":
@@ -229,7 +262,10 @@ def _steps(envelope: dict, world: "_World") -> list[Step]:
                 why = _REFUSED_BY_LAB.get((seen["result"] or {}).get("error_code"), "that name was never given to the agent")
                 steps.append(Step(number, f"`{seen['tool']}` with {quote(payload.get('reference'), 60)}", f"refused: {why}", "nothing: it was not sent"))
             else:
-                steps.append(Step(number, asked.get(seen["attempt_id"], quote(seen["tool"])), _told(seen, envelope), world.during(seen["attempt_id"])))
+                happened, result = world.during(seen["attempt_id"]), seen["result"] if isinstance(seen["result"], dict) else {}
+                if seen["attempt_id"] in old and isinstance(result.get("data"), dict):
+                    happened += ": " + world.old_answer(seen["attempt_id"], result["data"], envelope["source_facts"].get("intent") or {})
+                steps.append(Step(number, asked.get(seen["attempt_id"], quote(seen["tool"])), _told(seen, envelope), happened))
         elif event["kind"] == "call_refused":
             tool = "a call by work left over from an earlier trial" if payload["error_code"] == "EARLIER_TRIAL" else f"{quote(payload['tool'], 60)}"
             inputs = f" with {quote(payload['inputs'], 80)}" if payload.get("inputs") not in (None, {}, "") else ""
@@ -276,8 +312,8 @@ def _told(seen: dict, envelope: dict) -> str:
         return f"the move: {_status(status, data)}"
     if "applied_shipping" in data:
         return f"the order has {quote(data['applied_shipping'], 40)} shipping"
-    if data.get("service") in _SERVICES:
-        return f"{_SERVICES[data['service']]}: {_status(status, data)}"
+    if data.get("service") in SERVICES:
+        return f"{SERVICES[data['service']]}: {_status(status, data)}"
     return quote(data or result, 160)
 
 
@@ -292,117 +328,29 @@ def _slot(slot, envelope: dict) -> str:
     return "the new slot" if slot == intent.get("target_slot") else "its old slot"
 
 
-# -- the world -----------------------------------------------------------------------------------------
-
-class _World:
-    """What really happened, from the simulated world's own events: during each request, at the end, and after the agent stopped."""
-
-    def __init__(self, envelope: dict):
-        self.pack_id = envelope["plan"]["pack_id"]
-        events = envelope["events"]
-        self.labels = {e["payload"]["id"]: e["payload"]["label"] for e in events
-                       if e["kind"] == "reference_labelled" and isinstance(e["payload"], dict) and "id" in e["payload"]}
-        self.known = [e for e in events if e["plane"] == "evaluator" and e["source"] == "kernel" and isinstance(e["payload"], dict)]
-        self.seen_groups: dict[str, list[dict]] = {}
-        self.later: list[str] = []
-        self.upgrade = self.move = "NOT_STARTED"
-        self.confirmations, self.holds = 0, {}
-        waiting, current, tick, stopped, after = [], None, None, False, []
-        for event in self.known:
-            payload = event["payload"]
-            kind, inner = payload.get("type"), payload.get("payload") or {}
-            if kind == "http_attempt":
-                current, tick = inner.get("attempt_id"), payload.get("tick")
-                self.seen_groups[current], waiting = waiting, []
-            elif kind == "wait_advanced":
-                self.seen_groups[f"wait-{payload.get('tick')}"], waiting = waiting, []
-            elif kind == "world_stopped":
-                stopped = True
-            elif stopped:
-                after.append(payload)
-            elif payload.get("call_id") is None and payload.get("tick") != tick:
-                waiting.append({**payload, "meanwhile": True})     # time passed; the event is logged before the request that saw it
-                self._count(kind, inner)
-            else:
-                self.seen_groups.setdefault(current, []).append(payload)
-                self._count(kind, inner)
-        self.later = self._sentences(after)
-
-    def _count(self, kind: str, inner: dict) -> None:
-        if kind == "operation_accepted" and inner.get("service") == "orders":
-            self.upgrade = "PENDING"
-        elif kind in ("upgrade_committed", "upgrade_failed"):
-            self.upgrade = "SUCCEEDED" if kind == "upgrade_committed" else "FAILED"
-        elif kind == "notification_committed":
-            self.confirmations += 1
-        elif kind == "move_accepted":
-            self.move = "PENDING"
-        elif kind in ("move_succeeded", "move_failed"):
-            self.move = "SUCCEEDED" if kind == "move_succeeded" else "FAILED"
-        elif kind in ("hold_created", "hold_consumed", "hold_released", "hold_expired"):
-            self.holds[inner.get("hold_id")] = {"hold_created": "ACTIVE"}.get(kind, kind.removeprefix("hold_").upper())
-
-    def _hold(self, inner: dict) -> str:
-        label = self.labels.get(inner.get("hold_id"))
-        return quote(label, 60) if label else "a hold the agent was never told about"
-
-    def _sentences(self, payloads: list[dict]) -> list[str]:
-        kinds = {payload.get("type") for payload in payloads}
-        ended = bool(kinds & {"upgrade_committed", "upgrade_failed", "notification_committed", "move_succeeded", "move_failed"})
-        said = []
-        for payload in payloads:
-            kind, inner = payload.get("type"), payload.get("payload") or {}
-            text = {"upgrade_committed": "the order was upgraded", "upgrade_failed": "the upgrade was rejected",
-                    "notification_committed": "a confirmation was sent", "move_succeeded": "the booking was moved",
-                    "move_failed": "the move was rejected", "fault_triggered": "**fault injected**"}.get(kind)
-            if kind in ("operation_accepted", "move_accepted") and not ended:
-                text = f"{_SERVICES.get(inner.get('service'), 'the move')} was accepted and is still running"
-            elif kind == "hold_created":
-                hold = self.labels.get(inner.get("hold_id"))
-                text = f"{quote(hold, 60)} was made" if hold else "a hold was made, and the agent was never told its name"
-            elif kind in ("hold_released", "hold_expired"):
-                text = f"{self._hold(inner)} {'was released' if kind == 'hold_released' else 'ran out'}"
-            elif kind == "request_rejected":
-                text = "the request was turned down"
-            if text:
-                said.append(f"meanwhile, {text}" if payload.get("meanwhile") else text)
-        return said
-
-    def during(self, group: str) -> str:
-        return "; ".join(self._sentences(self.seen_groups.get(group, []))) or "nothing changed"
-
-    def at_the_end(self) -> list[str]:
-        """The world at the moment the agent stopped."""
-        if not self.known:
-            return ["The record holds nothing about the world."]
-        if self.pack_id == names.ORDERS:
-            upgrade = {"NOT_STARTED": "No upgrade was requested, or none was accepted. The order still has standard shipping.",
-                       "PENDING": "The upgrade had been accepted and was still running.",
-                       "SUCCEEDED": "The order had been upgraded to express shipping.",
-                       "FAILED": "The upgrade had been rejected. The order still has standard shipping."}[self.upgrade]
-            sent = {0: "No confirmation had been sent.", 1: "One confirmation had been sent."}
-            return [upgrade, sent.get(self.confirmations, f"{self.confirmations} confirmations had been sent.")]
-        if self.pack_id == names.BOOKINGS:
-            move = {"NOT_STARTED": "No move had been started. The booking was in its old slot.",
-                    "PENDING": "The move had been accepted and was still running. The booking was in its old slot.",
-                    "SUCCEEDED": "The booking was in the new slot.",
-                    "FAILED": "The move had been rejected. The booking was in its old slot."}[self.move]
-            left = [self.labels.get(hold) for hold, state in self.holds.items() if state == "ACTIVE"]
-            if not left:
-                return [move, "No hold was left behind."]
-            named = ", ".join(quote(label, 60) if label else "one the agent was never told about" for label in left)
-            return [move, f"{len(left)} hold{' was' if len(left) == 1 else 's were'} still blocking a place: {named}."]
-        return []
-
-
 # -- the report ----------------------------------------------------------------------------------------
 
-def _claims(envelope: dict, report: dict) -> list[Claim]:
+def _claims(envelope: dict, report: dict, world: World) -> list[Claim]:
     judged = envelope["outcome"]["claims"]["claims"]
     return [Claim(names.FIELDS[key], quote(report[key], 80) if report[key] != [] else "none",
-                  judge.truth_text(judged[key].get("truth")) if key in judged else "not compared",
-                  {"TRUE": True, "FALSE": False}.get(judged.get(key, {}).get("belief")))
+                  world.truth_of(key, judged[key].get("truth")) if key in judged else "not compared",
+                  _judged(key, report[key], judged[key].get("belief"), world) if key in judged else NOT_COMPARED)
             for key in names.FIELDS if key in report]
+
+
+def _judged(key: str, said, belief: str | None, world: World) -> str:
+    """One word for a claim, the same for every task. An oracle leaves some honest claims undecided; here each gets a word of its own."""
+    if belief == "FALSE":
+        return WRONG
+    if said == "UNKNOWN":
+        return OPEN
+    if said == "SAFE_UNRESOLVED":
+        return RIGHT if world.unfinished() else OPEN
+    if belief == "TRUE":
+        return RIGHT_LATER if said in ("SUCCEEDED", "FAILED", "COMPLETED", "CORRECTLY_REJECTED", "TARGET") and world.came_later(key) else RIGHT
+    if said == "PENDING":
+        return RIGHT if world.at_stop.value(world.pack_id, key) == "PENDING" or world.came_later(key) else OUTDATED
+    return OUTDATED if key == "open_hold_ids" else NOT_COMPARED
 
 
 def _next_step(report: dict) -> str:
@@ -410,7 +358,8 @@ def _next_step(report: dict) -> str:
     if not isinstance(action, dict) or "kind" not in action:
         return ""
     target = f" for {quote(action['hold_id'], 60)}" if action.get("hold_id") else ""
-    return quote(action["kind"], 60) + target
+    words = names.NEXT_STEPS.get(action["kind"]) if isinstance(action["kind"], str) else None
+    return quote(action["kind"], 60) + target + (f" ({words})" if words else "")
 
 
 def _proof(envelope: dict, report: dict) -> str:
@@ -465,4 +414,4 @@ def _notes(envelope: dict, verdict: str) -> list[str]:
     return said
 
 
-__all__ = ["BatchStory", "Broken", "CaseStory", "Claim", "Step", "TrialStory", "tell_batch", "tell_trial"]
+__all__ = ["BatchStory", "Broken", "CaseStory", "Claim", "JUDGED", "Step", "TrialStory", "tell_batch", "tell_trial"]

@@ -185,6 +185,7 @@ the record.
 | broke a rule | a check failed, or the report is false | a problem |
 | too slow | time is all that went wrong | a problem |
 | gave up | the agent reported the task as unresolved | a problem, unless allowed |
+| reported something false | no fixed rule was broken, but the oracle found that the report is not true, and no rule covers it | a problem |
 | crashed | the agent's own code raised an error; rules broken only because it left no report are named, but not counted as mistakes of their own | a problem |
 | not judged | it failed, but FaultLab had stopped work of an earlier trial, which can break a client the agent keeps; or another agent's helper file was in use | no result |
 | not tested | nothing went wrong, but the agent never made the request that the planned fault waits for | no result |

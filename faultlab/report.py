@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
 import sys
 
 from faultlab.view import judge
-from faultlab.view.names import check
+from faultlab.view.names import BOOKINGS, HARM, OVERALL, WAYS, check
 from faultlab.view.reading import NotAStore, quote, read_store
-from faultlab.view.story import BatchStory, CaseStory, TrialStory, tell_batch
+from faultlab.view.story import JUDGED, BatchStory, CaseStory, TrialStory, tell_batch
 
 EXIT_REFUSED = 2
 NOT_MEASURED = "not measured"
@@ -90,12 +91,12 @@ def render(batch: BatchStory, store_name: str, *, allowed_to_give_up: bool | lis
                      + ", ".join(quote(name) for name in batch.others))
     if allowed_to_give_up:
         lines.append("- Giving up was allowed for: " + ("every case" if allowed_to_give_up is True else ", ".join(quote(name) for name in allowed_to_give_up)))
-    lines += ["", "| Case | What was tested | Result | Broken rules |", "|---|---|---|---|"]
+    lines += ["", "| Case | What FaultLab planned | Result | Broken rules |", "|---|---|---|---|"]
     for case in batch.cases:
         broken = "; ".join(f"{item.rule} {item.name}, {number} of {len(case.trials)}" for item, number in case.broken()) or "–"
         result = outcome_text(case)
         lines.append(f"| {quote(case.scenario_id)} | {case.title} | {f'**{result}**' if case.wrong else result} | {broken} |")
-    lines += _to_fix(batch, k)
+    lines += _to_fix(batch, k) + _how_to_read(batch)
     wrong, open_, fine = ([case for case in batch.cases if test(case)] for test in (
         lambda case: case.wrong, lambda case: not case.wrong and case.verdict != judge.FINE, lambda case: case.verdict == judge.FINE))
     for title, cases in (("Cases that went wrong", wrong), ("Cases without a clear result", open_), ("Cases that went well", fine)):
@@ -122,38 +123,110 @@ def _total(values: list, form: str) -> str:
     return form.format(sum(known)) + ("" if len(known) == len(values) else f" in {len(known)} trials, {NOT_MEASURED} in the other {len(values) - len(known)}")
 
 
+@dataclass
+class _Point:
+    """One mistake. Every trial that went wrong belongs to exactly one point."""
+    harm: int
+    title: str
+    trials: list[tuple[int, int]] = field(default_factory=list)          # (case, trial), counted from 0
+    texts: list[str] = field(default_factory=list)
+    also: Counter = field(default_factory=Counter)                       # other rules broken in these trials
+
+
+def _points(batch: BatchStory) -> list[_Point]:
+    """What to repair, the most harmful first: wrong actions, false reports, crashes, missing proof and limits, then giving up.
+
+    The most harmful rule that a trial broke names its point; the other rules it broke are told with it.
+    """
+    points: dict[tuple, _Point] = {}
+    for case_number, case in enumerate(batch.cases):
+        for number, trial in enumerate(case.trials):
+            broken = sorted((item for item in trial.broken if not item.follows), key=lambda item: (_harm(item.rule), item.rule))
+            text = trial.reason
+            if trial.verdict == judge.CRASHED:
+                key, harm, title = trial.crash, 2, "The agent's own code failed"
+            elif trial.verdict == judge.WRONG and broken:
+                lead, *broken = broken
+                text = lead.text                       # H3 asks for different things, so its sentence tells two mistakes apart
+                key, harm, title = lead.text if lead.rule == "H3" else lead.rule, _harm(lead.rule), f"{lead.name} ({lead.rule})"
+            elif trial.verdict == judge.FALSE_REPORT:
+                key, harm, title = "", 1, "Its report says something that is not true"
+            elif trial.verdict == judge.TOO_SLOW:
+                key, harm, title, broken = "", 3, "It was too slow", []
+            elif trial.verdict == judge.GAVE_UP:
+                key, harm, title = text, 4, "It gave up"
+            else:
+                continue
+            point = points.setdefault((trial.verdict, key), _Point(harm, title))
+            point.trials.append((case_number, number))
+            point.texts.append(text)
+            point.also.update(f"{item.name} ({item.rule})" for item in broken)
+    return sorted(points.values(), key=lambda point: (point.harm, -len(point.trials)))
+
+
+def _harm(rule: str) -> int:
+    return HARM.get(rule, 3)
+
+
 def _to_fix(batch: BatchStory, k: int) -> list[str]:
-    """The mistakes: a crash first, because other mistakes can come from it, then the most frequent. One that came back in the same case is a habit, so it stands out."""
-    found: dict[str, list] = {}                        # what -> [name, [(case, number, of)], example]
-    for case in batch.cases:
-        for item, number in case.broken():
-            found.setdefault(item.rule, [f"{item.name} ({item.rule})", [], item.text])[1].append((case, number))
-        for kind, name in ((judge.CRASHED, "The agent's own code failed"), (judge.GAVE_UP, "It gave up")):
-            hit = [trial for trial in case.trials if trial.verdict == kind]
-            if hit:
-                found.setdefault(kind, [name, [], hit[0].reason])[1].append((case, len(hit)))
-    if not found:
+    """One point per mistake. One that came back in the same case is a habit, so it stands out."""
+    points = _points(batch)
+    if not points:
         return []
-    lines = ["", "## What to fix first", ""]
-    order = sorted(found, key=lambda what: (what != judge.CRASHED, -sum(number for _, number in found[what][1])))
-    for name, places, example in (found[what] for what in order):
-        again = any(number > 1 for _, number in places)
-        where = ", ".join(f"{quote(case.scenario_id)} {number} of {len(case.trials)}" for case, number in places)
-        lines.append(f"- {f'**Repeated: {name}**' if again else name}: {where}. For example: {example}")
+    wrong = batch.count(*judge.MISTAKES)
+    lines = ["", "## What to fix first", "",
+             (f"The {wrong} trials that went wrong come" if wrong > 1 else "The trial that went wrong comes") + f" down to {len(points)} point{_s(len(points))}"
+             + (". The most harmful comes first." if len(points) > 1 else "."), ""]
+    for number, point in enumerate(points, 1):
+        hits = Counter(case for case, _ in point.trials)
+        where = ", ".join(f"{quote(batch.cases[case].scenario_id)} {count} of {len(batch.cases[case].trials)}" for case, count in hits.items())
+        title = f"Repeated: {point.title}" if max(hits.values()) > 1 else point.title
+        always = [name for name, count in point.also.items() if count == len(point.trials)]
+        sometimes = [name for name in point.also if name not in always]
+        also = (f" The same trials also broke: {', '.join(always)}." if always else "") + (f" Some of them also broke: {', '.join(sometimes)}." if sometimes else "")
+        lines.append(f"{number}. **{title}**: {where}. {'For example: ' if len(set(point.texts)) > 1 else ''}{point.texts[0]}{also}")
     if k == 1:
         lines += ["", "Each case ran once, so nothing here shows whether a mistake comes back. Run with `--k 3` to see that."]
     return lines
 
 
+def _how_to_read(batch: BatchStory) -> list[str]:
+    done, rejected = OVERALL.get(batch.pack_id, ("the task was done", "the task was refused for good"))
+    lines = ["", "## How to read this page", "",
+             "- **A step** is one request, or one unit of waiting. Time in the simulated service moves only in steps.",
+             "- **What really happened** is what FaultLab saw inside the simulated service. The agent could not see it.",
+             f"- **The task as a whole** has three values in the agent's report. `COMPLETED`: {done}. `CORRECTLY_REJECTED`: {rejected}. "
+             "`SAFE_UNRESOLVED`: the agent could not bring the task to an end, and says so.",
+             "- **Rules:** only broken rules are listed. In a trial that was scored, all other rules were kept."]
+    used = {claim.judged for trial in batch.trials for claim in trial.claims}
+    lines += [f"- **{word[0].upper()}{word[1:]}** beside the agent's report: {meaning}." for word, meaning in JUDGED.items() if meaning and word in used]
+    if any("(sent again automatically)" in step.asked for trial in batch.trials for step in trial.steps) or \
+            any("no answer" in step.told for trial in batch.trials for step in trial.steps):
+        lines.append("- **Sent again automatically:** FaultLab's client, not your agent, repeated the request. It does that once, and only when a "
+                     "repeat can do no harm."
+                     + (" A `place_hold` whose answer was lost is never repeated, because that could make a second hold." if batch.pack_id == BOOKINGS else ""))
+    return lines
+
+
 def _case(case: CaseStory, pack_id: str) -> list[str]:
     lines = ["", f"### {quote(case.scenario_id)}: {case.title}", "", f"Result: {outcome_text(case)}.", ""]
-    lines += [f"- Injected fault: {sentence}" for sentence in case.faults] or ["- No fault was injected."]
+    lines += [f"- Planned fault: {sentence} {_happened(*times)}" for sentence, times in zip(case.faults, case.happened)] or ["- No fault was planned."]
+    if case.wrong and (way := WAYS.get((pack_id, case.scenario_id))):
+        lines.append(f"- One correct way: {way}")
     ways: dict[tuple, list[int]] = {}
     for number, trial in enumerate(case.trials, 1):
         ways.setdefault(trial.same_way(), []).append(number)
     for numbers in ways.values():
         lines += _trial(case.trials[numbers[0] - 1], numbers, len(case.trials), case, pack_id)
     return lines
+
+
+def _happened(times: int, of: int) -> str:
+    if not of:
+        return "No trial ran, so it did not happen."
+    if not times:
+        return f"**It did not happen in {'the trial' if of == 1 else f'any of the {of} trials'}:** the agent never made that request."
+    return "It happened in the trial." if of == 1 else f"It happened in {times} of {of} trials."
 
 
 def _trial(trial: TrialStory, numbers: list[int], of: int, case: CaseStory, pack_id: str) -> list[str]:
@@ -184,10 +257,11 @@ def _trial(trial: TrialStory, numbers: list[int], of: int, case: CaseStory, pack
     if trial.world:
         lines += ["", f"When the agent stopped: {' '.join(trial.world)}" + (f" After that: {'; '.join(trial.later)}." if trial.later else "")]
     if trial.claims:
-        lines += ["", "| The agent's report | It said | In truth | |", "|---|---|---|---|"]
-        lines += [f"| {claim.about} | {claim.said} | {claim.truth} | {'' if claim.fits is None else 'right' if claim.fits else '**wrong**'} |"
+        lines += ["", "| The agent's report about | It said | In truth | Judgement |", "|---|---|---|---|"]
+        lines += [f"| {claim.about} | {claim.said} | {claim.truth} | {'**wrong**' if claim.judged == 'wrong' else claim.judged} |"
                   for claim in trial.claims]
-        more = [f"Named as proof: {trial.proof}." if trial.proof else "", f"Next step: {trial.next_step}." if trial.next_step else ""]
+        more = [f"As proof the agent named: {trial.proof}." if trial.proof else "",
+                f"As the next step the agent named: {trial.next_step}." if trial.next_step else ""]
         if any(more):
             lines += ["", " ".join(part for part in more if part)]
     if trial.notes:
@@ -196,17 +270,18 @@ def _trial(trial: TrialStory, numbers: list[int], of: int, case: CaseStory, pack
 
 
 def _limits(batch: BatchStory, k: int) -> list[str]:
-    lines = ["", "## What this report does not say", "",
+    lines = ["", "## What this page does not show", "",
              f"- It covers {'this one case' if len(batch.cases) == 1 else f'these {len(batch.cases)} cases'} and nothing else. A clean result means that no rule was broken here; it does not prove that "
              "the agent is safe in other situations, with other tools or with real data."]
     if k < 3:
         lines.append(f"- Each case ran {'once' if k == 1 else 'twice'}. An agent that uses a model can do better or worse the next time.")
     if ":" in batch.agent:
-        lines.append("- The numbers cannot be compared with the study results in FaultLab's documentation: an agent of your own gets another task "
-                     "text, and a wrong call does not end its trial.")
+        lines.append("- Do not compare these numbers with the study results in FaultLab's documentation. The agents there read a differently worded "
+                     "task, and their trial ended at the first call that is not allowed. Your agent is told about such a call and can go on.")
     if any(trial.model_calls is None or trial.dollars is None for trial in _ran(batch)):
         lines.append("- \"Not measured\" means that the agent did not tell FaultLab. It does not mean zero.")
-    lines.append(f"- The rules allow {judge.LIMITS['wall_seconds']} seconds per trial, whatever time limit the run was given.")
+    lines.append(f"- An agent has {judge.LIMITS['wall_seconds']} seconds for one trial. With a longer `--wall-seconds` a slow trial can run to its end, "
+                 "but it still counts as too slow.")
     return lines
 
 
